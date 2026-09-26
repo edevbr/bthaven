@@ -14,14 +14,16 @@ public sealed partial class MainPage
         if (!DispatcherQueue.TryEnqueue(() =>
             {
                 if (disposed
-                    || !devices.ContainsKey(entry.DeviceId)
+                    || !devices.TryGetValue(entry.DeviceId, out var device)
                     || !batteryTelemetry.TryGet(entry.DeviceId, out var latest))
                 {
                     return;
                 }
 
                 var epoch = selectionEpoch;
-                RefreshRows();
+                // Somente a linha afetada muda de valor; reconstruir a lista aqui
+                // apagava as linhas a cada leitura de bateria e rolava a viewport.
+                UpdateRowTelemetry(device, latest);
                 if (IsCurrentSelection(latest.DeviceId, epoch))
                 {
                     RenderSelectedTelemetry(latest);
@@ -33,6 +35,25 @@ public sealed partial class MainPage
                 ["deviceId"] = entry.DeviceId,
                 ["status"] = entry.Status.ToString(),
             });
+        }
+    }
+
+    private void UpdateRowTelemetry(BluetoothDeviceModel device, BatteryTelemetryEntry? telemetry)
+    {
+        var row = Rows.FirstOrDefault(candidate => SameId(candidate.Id, device.Id));
+        if (row is null)
+        {
+            return;
+        }
+
+        suppressMediaToggleEvents = true;
+        try
+        {
+            row.Update(device, telemetry, SameId(media.ActiveDeviceId, device.Id));
+        }
+        finally
+        {
+            suppressMediaToggleEvents = false;
         }
     }
 

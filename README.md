@@ -106,7 +106,7 @@ dotnet build src/BTHaven.Core/BTHaven.Core.csproj -c Release
 dotnet test  tests/BTHaven.Core.Tests/BTHaven.Core.Tests.csproj -c Release
 ```
 
-The current core suite contains 41 tests. A successful run reports no failures.
+The current core suite contains 66 tests. A successful run reports no failures.
 
 ### 2. Build on Windows
 
@@ -246,9 +246,9 @@ What exists:
 - `tests/BTHaven.IntegrationTests` — Windows service regression tests plus live `DeviceWatcher`, WASAPI and A2DP checks. Tests tagged `RequiresHardware` are excluded from CI; positive Bluetooth media, battery and HFP results require selected hardware.
 - `probes/` — executable evidence for every restricted Windows path.
 
-The latest local test counts are **41 Core tests and 91 hardware-free Integration tests**.
+`tests/BTHaven.Core.Tests` holds **66 tests and all 66 pass on Linux x64** (verified with .NET SDK 10.0.401). `tests/BTHaven.IntegrationTests` holds **121 hardware-free test cases** (127 cases in total, 6 tagged `RequiresHardware`); that number is a count of the cases present in the suite, not a result — those tests target Windows and only execute there.
 
-The cross-platform core was also built and tested on Linux x64 with .NET SDK 10.0.401 in an earlier verification. That historical run predates the current test count.
+The cross-platform core was built and tested on Linux x64 with .NET SDK 10.0.401 at this revision, which covers `BTHaven.Core` and its 66 tests, not the Windows-targeted suites.
 
 The Windows-targeted projects cannot be executed on Linux or macOS. With the .NET SDK on Linux they fail closed, which is the intended guard rail:
 
@@ -269,7 +269,7 @@ Compile-only success is not runtime evidence. Enumerating a device, opening A2DP
 
 ## Status and limitations
 
-The WinUI 3 shell, structured local logs, diagnostics export, device enumeration, layered battery providers, the A2DP service, endpoint inventory and controlled A2DP reconnect are implemented and build on Windows. Current probe results from the development machine are recorded in [`docs/probe-results.md`](docs/probe-results.md).
+The WinUI 3 shell, structured local logs, diagnostics export, device enumeration, layered battery providers, the A2DP service, endpoint inventory and controlled A2DP reconnect are implemented and build on Windows. The dated probe ledger for the development machine is [`docs/probe-results.md`](docs/probe-results.md): it records the `2026-09-01` refresh at commit `606606e`, which re-ran discovery only (no A2DP open and no HFP activation). The A2DP and HFP results in the status block below come from the earlier live runs recorded in [`docs/bluetooth-profiles.md`](docs/bluetooth-profiles.md) and [`docs/hfp-feasibility.md`](docs/hfp-feasibility.md).
 
 ```text
 DEVICE ENUMERATION: PASS    (paired Android phone observed; Classic endpoint connected)

@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
 using BTHaven.Core.Battery;
 using BTHaven.Core.Devices;
 using Microsoft.UI.Xaml;
@@ -5,49 +7,88 @@ using Microsoft.UI.Xaml.Data;
 
 namespace BTHaven_App;
 
-public sealed class DeviceRowViewModel
+public sealed class DeviceRowViewModel : INotifyPropertyChanged
 {
+    private string name = string.Empty;
+    private string summary = string.Empty;
+    private string statusText = string.Empty;
+    private string batteryText = "—";
+    private string telemetryText = string.Empty;
+    private string telemetryAutomationText = string.Empty;
+    private string mediaAutomationName = string.Empty;
+    private string iconGlyph = string.Empty;
+    private bool isConnected;
+    private bool mediaToggleEnabled;
+    private bool mediaEnabled;
+
     public DeviceRowViewModel(
         BluetoothDeviceModel model,
         BatteryTelemetryEntry? telemetry = null,
         bool mediaEnabled = false)
     {
+        ArgumentNullException.ThrowIfNull(model);
         Id = model.Id;
+        Update(model, telemetry, mediaEnabled);
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    public string Id { get; }
+
+    public string Name { get => name; private set => Set(ref name, value); }
+    public string Summary { get => summary; private set => Set(ref summary, value); }
+    public string StatusText { get => statusText; private set => Set(ref statusText, value); }
+    public string BatteryText { get => batteryText; private set => Set(ref batteryText, value); }
+    public string TelemetryText { get => telemetryText; private set => Set(ref telemetryText, value); }
+    public string TelemetryAutomationText { get => telemetryAutomationText; private set => Set(ref telemetryAutomationText, value); }
+    public string MediaAutomationName { get => mediaAutomationName; private set => Set(ref mediaAutomationName, value); }
+    public string IconGlyph { get => iconGlyph; private set => Set(ref iconGlyph, value); }
+    public bool IsConnected { get => isConnected; private set => Set(ref isConnected, value); }
+    public bool MediaToggleEnabled { get => mediaToggleEnabled; private set => Set(ref mediaToggleEnabled, value); }
+    public bool MediaEnabled { get => mediaEnabled; private set => Set(ref mediaEnabled, value); }
+
+    // A linha e reutilizada entre reconciliacoes: a lista atualiza os valores no lugar
+    // em vez de recriar os itens, para nao perder selecao/foco nem rolar a viewport.
+    public void Update(
+        BluetoothDeviceModel model,
+        BatteryTelemetryEntry? telemetry = null,
+        bool mediaEnabled = false)
+    {
+        ArgumentNullException.ThrowIfNull(model);
         Name = model.Name;
         Summary = BuildSummary(model);
         StatusText = BuildStatus(model);
         BatteryText = BuildBatteryText(telemetry);
-        ConnectionTransportText =
-            BluetoothEndpointSelection.SelectPreferredConnection(model)?.Transport.ToString()
-            ?? model.Transport.ToString();
-        TelemetryText = BuildTelemetryText(model, ConnectionTransportText);
-        TelemetryAutomationText = BuildTelemetryAutomationText(model, telemetry, ConnectionTransportText);
+        TelemetryText = BuildTelemetryText(model);
+        TelemetryAutomationText = BuildTelemetryAutomationText(model, telemetry);
         MediaAutomationName = $"Áudio de mídia para {model.Name}";
         IconGlyph = BuildGlyph(model.Category);
-        MediaToggleEnabled = model.IsPaired
+        MediaToggleEnabled = SupportsMediaToggle(model);
+        MediaEnabled = mediaEnabled;
+        IsConnected = model.IsConnected;
+    }
+
+    public static bool SupportsMediaToggle(BluetoothDeviceModel model)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        return model.IsPaired
             && model.IsPresent
             && (model.Category is BluetoothDeviceCategory.Smartphone
                 or BluetoothDeviceCategory.Headphones
                 or BluetoothDeviceCategory.Speaker
                 || model.Capabilities.HasFlag(BluetoothCapabilities.MediaAudio));
-        MediaEnabled = mediaEnabled;
-        IsConnected = model.IsConnected;
     }
 
-    public string Id { get; }
-    public string Name { get; }
-    public string Summary { get; }
-    public string StatusText { get; }
-    public string BatteryText { get; }
-    public string TelemetryText { get; }
-    public string TelemetryAutomationText { get; }
-    public string ConnectionTransportText { get; }
-    public string MediaAutomationName { get; }
-    public string IconGlyph { get; }
-    public bool IsConnected { get; }
+    private void Set<T>(ref T field, T value, [CallerMemberName] string? propertyName = null)
+    {
+        if (EqualityComparer<T>.Default.Equals(field, value))
+        {
+            return;
+        }
 
-    public bool MediaToggleEnabled { get; }
-    public bool MediaEnabled { get; }
+        field = value;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+    }
 
     private static string BuildBatteryText(BatteryTelemetryEntry? telemetry)
     {
@@ -76,25 +117,26 @@ public sealed class DeviceRowViewModel
             : $"Última bateria: {lastValue} · {lastAvailable.LastUpdated.ToLocalTime():HH:mm}";
     }
 
-    private static string BuildTelemetryText(
-        BluetoothDeviceModel model,
-        string connectionTransportText)
+    private static string BuildTelemetryText(BluetoothDeviceModel model)
     {
         var rssi = model.Rssi is int value ? FormatRssi(value) : null;
         var observed = $"observado {model.LastUpdated.ToLocalTime():HH:mm:ss}";
         return string.Join(
             " · ",
-            new[] { connectionTransportText, rssi, observed }.Where(value => value is not null));
+            new[] { rssi, observed }.Where(value => value is not null));
     }
 
     private static string BuildTelemetryAutomationText(
         BluetoothDeviceModel model,
-        BatteryTelemetryEntry? telemetry,
-        string connectionTransportText)
+        BatteryTelemetryEntry? telemetry)
     {
         var battery = BuildBatteryAutomationText(telemetry);
+        var transport = BluetoothDeviceTextFormatter.FormatTransport(
+            BluetoothEndpointSelection.SelectPreferredConnection(model)?.Transport ?? model.Transport);
         var rssi = model.Rssi is int value ? $" · {FormatRssi(value)}" : string.Empty;
-        return $"{battery} · {connectionTransportText}{rssi} · observado {model.LastUpdated.ToLocalTime():HH:mm:ss}";
+        // O nome abre a leitura da linha e o estado de conexão acompanha: sem eles varias
+        // linhas soam iguais no leitor de tela, que le este AutomationProperties.Name.
+        return $"{model.Name} · {BuildStatus(model)} · {battery} · {transport}{rssi} · observado {model.LastUpdated.ToLocalTime():HH:mm:ss}";
     }
 
     private static string BuildBatteryAutomationText(BatteryTelemetryEntry? telemetry)
@@ -135,21 +177,9 @@ public sealed class DeviceRowViewModel
     private static string FormatRssi(int value) =>
         value < 0 ? $"−{-(long)value} dBm" : $"{value} dBm";
 
-    private static string BuildSummary(BluetoothDeviceModel model)
-    {
-        var category = model.Category switch
-        {
-            BluetoothDeviceCategory.Smartphone => "Smartphone",
-            BluetoothDeviceCategory.Headphones => "Fones de ouvido",
-            BluetoothDeviceCategory.Speaker => "Caixa de som",
-            BluetoothDeviceCategory.Mouse => "Mouse",
-            BluetoothDeviceCategory.Keyboard => "Teclado",
-            BluetoothDeviceCategory.Controller => "Controle",
-            BluetoothDeviceCategory.Peripheral => "Periférico",
-            _ => "Dispositivo Bluetooth",
-        };
-        return $"{category} · {model.Transport}";
-    }
+    private static string BuildSummary(BluetoothDeviceModel model) =>
+        $"{BluetoothDeviceTextFormatter.FormatCategory(model.Category)} · " +
+        BluetoothDeviceTextFormatter.FormatTransport(model.Transport);
 
     private static string BuildStatus(BluetoothDeviceModel model)
     {

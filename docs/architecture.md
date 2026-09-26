@@ -10,7 +10,7 @@ BTHaven is split into a UI-free domain core, Windows adapters, and small executa
                         │ interfaces / models
 ┌───────────────────────▼───────────────────────────────────┐
 │ BTHaven.Core                                              │
-│ Devices · Battery · Bluetooth · Audio · Calls · Diagnostics│
+│ Devices · Battery · Bluetooth · Audio · Calls · Contracts │
 └───────────────┬─────────────────────────┬─────────────────┘
                 │                         │
 ┌───────────────▼──────────────┐  ┌──────▼─────────────────┐
@@ -36,7 +36,7 @@ The initial domain surface defines the seams needed by the requested product wit
 
 ## Implemented Windows adapters
 
-- `BluetoothDeviceManager` maintains paired Classic and BLE `DeviceWatcher` instances, groups endpoint observations by `ContainerId`, and keeps `paired`, `present`, and `connected` independent. Its default query is the connected filter; callers can request every supported filter.
+- `BluetoothDeviceManager` maintains paired Classic and BLE `DeviceWatcher` instances, groups endpoint observations by `ContainerId`, and keeps `paired`, `present`, and `connected` independent. Its default query is the connected filter; callers can request every supported filter. Both watchers are published and started under the same lock the disposal path uses, so a disposed manager never leaves a watcher enumerating; a start attempt that fails or a watcher that stops before enumeration completes releases the shared start task and stops what that attempt had already started.
 - `WindowsBatteryService` composes `WindowsDevicePropertiesBatteryProvider` and `GattBatteryProvider`. The GATT provider supports one-shot reads and notification subscriptions for `0x180F` / `0x2A19` when the device exposes a readable/notify characteristic.
 - `A2dpSinkService` wraps `AudioPlaybackConnection` and exposes explicit `Starting`, `Started`, `Opening`, `Opened`, and `Failed` states. It does not claim success when `TryCreateFromId` returns `null` or `OpenAsync` reports failure.
 - `AudioEndpointManager` enumerates active WASAPI render/capture endpoints and stable endpoint IDs. It is an inventory adapter; it does not change the Windows default endpoint or introduce a virtual driver.
@@ -46,6 +46,10 @@ The initial domain surface defines the seams needed by the requested product wit
 `paired`, `present`, and `connected` are separate observations. A paired device can be absent. A present device can be disconnected. A connected device can expose a different set of profile endpoints than the base association endpoint.
 
 `DeviceWatcher` events are the primary update mechanism. Aggressive polling is not used when Windows can publish an event.
+
+Capabilities are evidence, not guesses: `MediaAudio` is projected from the audio device categories Windows reports in `System.Devices.Aep.Category`, never from a device name, and `PhoneCalls` is never inferred because no public API result observed by this product proves a call profile.
+
+Windows reports every applicable AEP category, and a paired smartphone commonly carries both an audio category and a phone category, sometimes on different endpoints of the same logical device. The category shown for a device is therefore chosen by evidence precedence instead of by the order inside the property: phone evidence wins, so that device stays in the smartphone filter and in the HFP gate. Precedence only orders categories that were observed; it never invents one, and it does not decide `MediaAudio`, which still comes from the audio categories themselves.
 
 ## Audio boundaries
 

@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
+using BTHaven.Core.Bluetooth;
 using BTHaven.Core.Contracts;
 using BTHaven.Core.Devices;
 using BTHaven.Windows.Diagnostics;
@@ -38,6 +39,7 @@ public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisp
     });
     private readonly IWindowsDiagnosticLogger logger;
     private Task? startTask;
+    private long startupGeneration;
     private DeviceWatcher? classicWatcher;
     private DeviceWatcher? bleWatcher;
     private bool disposed;
@@ -151,23 +153,55 @@ public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisp
     internal bool TryReadChangeForTesting(out BluetoothDeviceChange? change) =>
         changes.Reader.TryRead(out change);
 
-    private Task EnsureStartedAsync(CancellationToken cancellationToken)
+    private async Task EnsureStartedAsync(CancellationToken cancellationToken)
     {
         Task task;
+        long generation;
         lock (sync)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
-            startTask ??= StartCoreAsync();
-            task = startTask;
+            if (startTask is null)
+            {
+                startupGeneration++;
+                var attempt = StartCoreAsync(startupGeneration);
+                // CreateWatcher or Start can fail before the attempt awaits anything, so it is already
+                // complete here and no Stopped event will ever arrive to release it. A faulted or canceled
+                // attempt is handed to this caller without being memoized, so the next refresh starts a
+                // fresh attempt; only a running or successfully started attempt is shared.
+                startTask = attempt.IsFaulted || attempt.IsCanceled ? null : attempt;
+                task = attempt;
+            }
+            else
+            {
+                task = startTask;
+            }
+
+            generation = startupGeneration;
         }
 
-        return task.WaitAsync(cancellationToken);
+        try
+        {
+            await task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Observing this generation's shared attempt as dead (faulted or canceled) is what releases the
+            // memo, not this caller's cancellation: a token that fires while the attempt is still alive
+            // leaves it in place, while a dead attempt is released (and anything it started is stopped) so
+            // the next refresh retries instead of re-awaiting the same dead task forever.
+            if (task.IsFaulted || task.IsCanceled)
+            {
+                ResetStartTask(generation);
+            }
+
+            throw;
+        }
     }
 
-    private async Task StartCoreAsync()
+    private async Task StartCoreAsync(long generation)
     {
-        var classicEnumeration = NewCompletionSource();
-        var bleEnumeration = NewCompletionSource();
+        var classicEnumeration = new DeviceWatcherStartupGate();
+        var bleEnumeration = new DeviceWatcherStartupGate();
         DeviceWatcher classic;
         DeviceWatcher ble;
 
@@ -184,29 +218,34 @@ public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisp
             classic.Updated += (_, update) => HandleUpdated(update, BluetoothTransport.Classic);
             classic.Removed += (_, update) => HandleRemoved(update.Id, BluetoothTransport.Classic);
             classic.EnumerationCompleted += (_, _) => HandleEnumerationCompleted("classic", classic, classicEnumeration);
-            classic.Stopped += (_, _) => HandleStopped("classic", classic);
+            classic.Stopped += (_, _) => HandleStopped("classic", classic, classicEnumeration, generation);
 
             ble.Added += (_, device) => HandleAdded(device, BluetoothTransport.LowEnergy);
             ble.Updated += (_, update) => HandleUpdated(update, BluetoothTransport.LowEnergy);
             ble.Removed += (_, update) => HandleRemoved(update.Id, BluetoothTransport.LowEnergy);
             ble.EnumerationCompleted += (_, _) => HandleEnumerationCompleted("ble", ble, bleEnumeration);
-            ble.Stopped += (_, _) => HandleStopped("ble", ble);
-
-            lock (sync)
-            {
-                ObjectDisposedException.ThrowIf(disposed, this);
-                classicWatcher = classic;
-                bleWatcher = ble;
-            }
+            ble.Stopped += (_, _) => HandleStopped("ble", ble, bleEnumeration, generation);
 
             logger.Info("Bluetooth.DeviceWatchers.Starting", new Dictionary<string, object?>
             {
                 ["classicSelector"] = BluetoothDevice.GetDeviceSelectorFromPairingState(true),
                 ["bleSelector"] = BluetoothLEDevice.GetDeviceSelectorFromPairingState(true),
             });
-            classic.Start();
-            ble.Start();
-            await Task.WhenAll(classicEnumeration.Task, bleEnumeration.Task).ConfigureAwait(false);
+            lock (sync)
+            {
+                ObjectDisposedException.ThrowIf(disposed, this);
+                // Publishing and starting both watchers under the same lock that DisposeAsync uses to
+                // mark the manager disposed and capture the fields keeps the two operations ordered:
+                // disposal either rejects this start (the check above) or sees started watchers it can
+                // stop. Starting outside the lock would let Dispose stop a created watcher, find
+                // nothing to stop, and miss the enumeration that starts right after.
+                classicWatcher = classic;
+                bleWatcher = ble;
+                classic.Start();
+                ble.Start();
+            }
+
+            await Task.WhenAll(classicEnumeration.Completion, bleEnumeration.Completion).ConfigureAwait(false);
             logger.Info("Bluetooth.DeviceWatchers.Ready", new Dictionary<string, object?>
             {
                 ["classicStatus"] = classic.Status.ToString(),
@@ -216,6 +255,10 @@ public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisp
         catch (Exception exception)
         {
             logger.Error("Bluetooth.DeviceWatchers.StartFailed", exception);
+            // The attempt is dead and will never publish Ready, so release the memo and stop anything
+            // this generation started. The callers already awaiting the task still observe the failure,
+            // and the next refresh starts a fresh attempt instead of re-awaiting this one forever.
+            ResetStartTask(generation);
             throw;
         }
     }
@@ -617,7 +660,14 @@ public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisp
                 : hasBle
                     ? BluetoothTransport.LowEnergy
                     : BluetoothTransport.Unknown;
+        var reportedCategories = items.SelectMany(item => item.Categories).ToArray();
         var capabilities = items.Aggregate(BluetoothCapabilities.None, (current, item) => current | item.Capabilities);
+        // Merged models are built here instead of through BluetoothDeviceProjection.ToModel, so the
+        // same category-evidence rule has to be applied to the whole endpoint group.
+        capabilities = BluetoothDeviceProjection.ProjectCapabilities(
+            capabilities,
+            reportedCategories);
+        var reportedCategory = BluetoothDeviceProjection.SelectPrimaryCategory(reportedCategories);
         if (hasClassic)
         {
             capabilities |= BluetoothCapabilities.Classic;
@@ -636,7 +686,13 @@ public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisp
             Model = preferredItems.Select(item => item.Model).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value)),
             Address = preferredItems.Select(item => item.Address).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value)),
             Transport = transport,
-            Category = preferredItems.Select(item => item.Category).FirstOrDefault(value => value != BluetoothDeviceCategory.Unknown),
+            // The whole endpoint group decides by evidence precedence, because Windows reports the audio
+            // category on one endpoint and the phone category on another endpoint of the same smartphone.
+            // That is still a choice among observed categories: a category parsed from the device name is
+            // used only when no endpoint reported an AEP category at all.
+            Category = reportedCategory != BluetoothDeviceCategory.Unknown
+                ? reportedCategory
+                : preferredItems.Select(item => item.Category).FirstOrDefault(value => value != BluetoothDeviceCategory.Unknown),
             IsPaired = items.Any(item => item.IsPaired == true),
             IsConnected = items.Any(item => item.IsConnected == true),
             IsPresent = items.Any(item => item.IsPresent == true),
@@ -660,27 +716,84 @@ public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisp
         };
     }
 
-    private static TaskCompletionSource<bool> NewCompletionSource()
-    {
-        return new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-    }
-
-    private void HandleEnumerationCompleted(string transport, DeviceWatcher watcher, TaskCompletionSource<bool> completion)
+    private void HandleEnumerationCompleted(string transport, DeviceWatcher watcher, DeviceWatcherStartupGate gate)
     {
         logger.Info("Bluetooth.DeviceWatcher.EnumerationCompleted", new Dictionary<string, object?>
         {
             ["transport"] = transport,
             ["status"] = watcher.Status.ToString(),
         });
-        completion.TrySetResult(true);
+        gate.TryComplete();
     }
 
-    private void HandleStopped(string transport, DeviceWatcher watcher)
+    private void HandleStopped(
+        string transport,
+        DeviceWatcher watcher,
+        DeviceWatcherStartupGate gate,
+        long generation)
     {
+        var status = watcher.Status;
         logger.Info("Bluetooth.DeviceWatcher.Stopped", new Dictionary<string, object?>
         {
             ["transport"] = transport,
-            ["status"] = watcher.Status.ToString(),
+            ["status"] = status.ToString(),
         });
+
+        // A watcher that stops without reporting enumeration completed would otherwise leave callers
+        // waiting forever. Resolve the wait: our own shutdown releases it, any other stop fails it so a
+        // partial device list is never returned as a complete snapshot.
+        var kind = disposed ? DeviceWatcherStopKind.Shutdown : DeviceWatcherStopKind.Premature;
+        if (!gate.TryReportStop(kind))
+        {
+            return;
+        }
+
+        if (kind == DeviceWatcherStopKind.Premature)
+        {
+            ResetStartTask(generation);
+        }
+    }
+
+    // Drops the memoized startup task after a premature watcher stop or a failed attempt, so the next
+    // refresh retries from scratch instead of re-awaiting the same dead task forever. Only the attempt
+    // that owns the stop or failure may clear it, and any watcher of that attempt that is still running
+    // has to be stopped first so the retry cannot leave an orphaned watcher publishing observations
+    // beside the new one.
+    private void ResetStartTask(long generation)
+    {
+        DeviceWatcher?[] watchers;
+        lock (sync)
+        {
+            if (disposed || generation != startupGeneration)
+            {
+                return;
+            }
+
+            startTask = null;
+            watchers = [classicWatcher, bleWatcher];
+            classicWatcher = null;
+            bleWatcher = null;
+        }
+
+        foreach (var watcher in watchers)
+        {
+            if (watcher is null
+                || watcher.Status is not (DeviceWatcherStatus.Started or DeviceWatcherStatus.EnumerationCompleted))
+            {
+                continue;
+            }
+
+            try
+            {
+                watcher.Stop();
+            }
+            catch (Exception exception)
+            {
+                logger.Error("Bluetooth.DeviceWatcher.StopFailed", exception, new Dictionary<string, object?>
+                {
+                    ["status"] = watcher.Status.ToString(),
+                });
+            }
+        }
     }
 }

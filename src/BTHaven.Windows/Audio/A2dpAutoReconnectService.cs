@@ -78,11 +78,13 @@ public sealed class A2dpAutoReconnectService : IAsyncDisposable
             cancellationToken.ThrowIfCancellationRequested();
 
             var source = new CancellationTokenSource();
+            var running = RunAsync(requestedDeviceId, source.Token);
             lock (sync)
             {
                 cancellation = source;
+                loop = running;
             }
-            loop = RunAsync(requestedDeviceId, source.Token);
+            _ = ObserveLoopAsync(running, source, requestedDeviceId);
             logger.Info("A2DP.AutoReconnect.Enabled", new Dictionary<string, object?>
             {
                 ["deviceId"] = requestedDeviceId,
@@ -152,6 +154,11 @@ public sealed class A2dpAutoReconnectService : IAsyncDisposable
                 catch (OperationCanceledException) when (source.IsCancellationRequested)
                 {
                 }
+                catch (Exception)
+                {
+                    // A loop that already faulted is reported by ObserveLoopAsync; disabling or
+                    // disposing must not fail because the background loop died first.
+                }
             }
         }
         finally
@@ -159,6 +166,43 @@ public sealed class A2dpAutoReconnectService : IAsyncDisposable
             source.Dispose();
         }
         logger.Info("A2DP.AutoReconnect.Disabled");
+    }
+
+    // Discovery, connect and state-wait failures are retried inside RunAsync with the bounded backoff
+    // schedule. This last-resort observer covers anything outside those boundaries (for example a
+    // logger or backoff failure): a loop that faults must not keep reporting IsEnabled for a policy
+    // that is no longer running.
+    private async Task ObserveLoopAsync(Task running, CancellationTokenSource source, string requestedDeviceId)
+    {
+        try
+        {
+            await running.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (source.IsCancellationRequested)
+        {
+            // Expected: disable or dispose cancelled this loop's own source.
+        }
+        catch (Exception exception)
+        {
+            // This includes a cancellation the loop did not receive from its own source, which would
+            // otherwise end the loop silently while IsEnabled kept reporting true.
+            CancellationTokenSource? published = null;
+            lock (sync)
+            {
+                if (ReferenceEquals(loop, running))
+                {
+                    published = cancellation;
+                    cancellation = null;
+                    loop = null;
+                }
+            }
+
+            published?.Dispose();
+            logger.Error("A2DP.AutoReconnect.LoopFailed", exception, new Dictionary<string, object?>
+            {
+                ["deviceId"] = requestedDeviceId,
+            });
+        }
     }
 
 
@@ -214,18 +258,55 @@ public sealed class A2dpAutoReconnectService : IAsyncDisposable
                 ["deviceId"] = requestedDeviceId,
                 ["attempt"] = "next",
             });
-            if (await sink.ConnectAsync(requestedDeviceId, cancellationToken).ConfigureAwait(false))
+            bool connected;
+            try
             {
-                backoff.Reset();
-                logger.Info("A2DP.AutoReconnect.Succeeded", new Dictionary<string, object?>
+                connected = await sink.ConnectAsync(requestedDeviceId, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                // A connect fault is a failed attempt, not a dead loop: reuse the same bounded
+                // backoff the discovery failure above already uses.
+                logger.Error("A2DP.AutoReconnect.ConnectFailed", exception, new Dictionary<string, object?>
                 {
                     ["deviceId"] = requestedDeviceId,
                 });
-                await WaitForStateChangeOrTimeoutAsync(cancellationToken).ConfigureAwait(false);
+                await DelayForRetryAsync(backoff, requestedDeviceId, cancellationToken).ConfigureAwait(false);
                 continue;
             }
 
-            await DelayForRetryAsync(backoff, requestedDeviceId, cancellationToken).ConfigureAwait(false);
+            if (!connected)
+            {
+                await DelayForRetryAsync(backoff, requestedDeviceId, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
+            backoff.Reset();
+            logger.Info("A2DP.AutoReconnect.Succeeded", new Dictionary<string, object?>
+            {
+                ["deviceId"] = requestedDeviceId,
+            });
+
+            try
+            {
+                await WaitForStateChangeOrTimeoutAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                logger.Error("A2DP.AutoReconnect.StateWaitFailed", exception, new Dictionary<string, object?>
+                {
+                    ["deviceId"] = requestedDeviceId,
+                });
+                await DelayForRetryAsync(backoff, requestedDeviceId, cancellationToken).ConfigureAwait(false);
+            }
         }
     }
 

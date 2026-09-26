@@ -60,6 +60,73 @@ public sealed class BluetoothDeviceManagerTests
     }
 
     [Fact]
+    public async Task Merged_model_claims_media_audio_only_from_reported_categories()
+    {
+        await using var manager = new BluetoothDeviceManager();
+        manager.ApplyObservationForTesting(Observation(
+            "classic-endpoint",
+            BluetoothTransport.Classic,
+            "container-audio",
+            "10:20:30:40:50:60",
+            capabilities: BluetoothCapabilities.Classic) with
+        {
+            Categories = [BluetoothDeviceCategory.Headphones],
+        });
+        manager.ApplyObservationForTesting(Observation(
+            "classic-plain",
+            BluetoothTransport.Classic,
+            "container-plain",
+            "0A:0B:0C:0D:0E:0F",
+            capabilities: BluetoothCapabilities.Classic));
+
+        var models = manager.GetModelsForTesting();
+
+        var audio = Assert.Single(models, model => model.Id == "container:CONTAINER-AUDIO");
+        Assert.True(BluetoothDeviceFilterMatcher.Matches(audio, BluetoothDeviceFilter.Audio));
+        var plain = Assert.Single(models, model => model.Id == "container:CONTAINER-PLAIN");
+        Assert.False(BluetoothDeviceFilterMatcher.Matches(plain, BluetoothDeviceFilter.Audio));
+        Assert.False(plain.Capabilities.HasFlag(BluetoothCapabilities.MediaAudio));
+    }
+
+    [Fact]
+    public async Task Merged_phone_reporting_audio_and_phone_categories_stays_a_smartphone()
+    {
+        await using var manager = new BluetoothDeviceManager();
+        // Windows reports the audio category on the connected endpoint and the phone category on the
+        // other endpoint of the same smartphone; the merged model must not be demoted to a speaker by
+        // whichever endpoint happens to win the scalar fields.
+        manager.ApplyObservationForTesting(Observation(
+            "classic-audio",
+            BluetoothTransport.Classic,
+            "container-phone",
+            "D0:11:22:33:44:55",
+            capabilities: BluetoothCapabilities.Classic) with
+        {
+            Category = BluetoothDeviceCategory.Speaker,
+            Categories = [BluetoothDeviceCategory.Speaker],
+        });
+        manager.ApplyObservationForTesting(Observation(
+            "ble-phone",
+            BluetoothTransport.LowEnergy,
+            "container-phone",
+            "D0:11:22:33:44:55",
+            isConnected: false,
+            capabilities: BluetoothCapabilities.Ble) with
+        {
+            Category = BluetoothDeviceCategory.Smartphone,
+            Categories = [BluetoothDeviceCategory.Smartphone],
+        });
+
+        var model = Assert.Single(manager.GetModelsForTesting());
+
+        Assert.Equal(BluetoothDeviceCategory.Smartphone, model.Category);
+        Assert.True(BluetoothDeviceFilterMatcher.Matches(model, BluetoothDeviceFilter.Smartphones));
+        Assert.True(BluetoothDeviceFilterMatcher.Matches(model, BluetoothDeviceFilter.Audio));
+        Assert.True(model.Capabilities.HasFlag(BluetoothCapabilities.MediaAudio));
+        Assert.False(model.Capabilities.HasFlag(BluetoothCapabilities.PhoneCalls));
+    }
+
+    [Fact]
     public async Task Connected_observation_supplies_scalar_fields_without_changing_aggregate_state()
     {
         await using var manager = new BluetoothDeviceManager();

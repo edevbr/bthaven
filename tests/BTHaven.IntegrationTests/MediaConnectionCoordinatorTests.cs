@@ -61,6 +61,198 @@ public sealed class MediaConnectionCoordinatorTests
         Assert.Equal("phone", media.ActiveDeviceId);
     }
 
+    [Fact]
+    public async Task Failed_manual_connect_keeps_an_armed_reconnect_policy()
+    {
+        var open = new ControlledConnection();
+        open.Release.SetResult();
+        var refused = new RefusedConnection();
+        await using var sink = new A2dpSinkService(id => id == "target" ? open : refused);
+        await using var reconnect = new A2dpAutoReconnectService(new ArmedReconnectSink());
+        using var media = new MediaConnectionCoordinator(sink, reconnect);
+
+        Assert.True(await media.ConnectAsync("phone", "target", true, CancellationToken.None));
+        Assert.True(reconnect.IsEnabled);
+
+        Assert.False(await media.ConnectAsync("phone", "other-target", false, CancellationToken.None));
+
+        Assert.Null(sink.DeviceId);
+        Assert.True(reconnect.IsEnabled);
+    }
+
+    [Fact]
+    public async Task Reconnect_requested_before_a_target_is_confirmed_is_applied_by_the_next_connect()
+    {
+        var open = new ControlledConnection();
+        open.Release.SetResult();
+        await using var sink = new A2dpSinkService(_ => open);
+        await using var reconnect = new A2dpAutoReconnectService(new ArmedReconnectSink());
+        using var media = new MediaConnectionCoordinator(sink, reconnect);
+
+        await media.SetReconnectAsync(true, "phone", null, CancellationToken.None);
+
+        Assert.False(reconnect.IsEnabled);
+
+        Assert.True(await media.ConnectAsync("phone", "target", false, CancellationToken.None));
+
+        Assert.True(reconnect.IsEnabled);
+    }
+
+    [Fact]
+    public async Task Failed_manual_connect_keeps_an_armed_policy_while_the_target_is_recovering()
+    {
+        var open = new ControlledConnection();
+        open.Release.SetResult();
+        var refused = new RefusedConnection();
+        await using var sink = new A2dpSinkService(id => id == "target" ? open : refused);
+        await using var reconnect = new A2dpAutoReconnectService(new ArmedReconnectSink());
+        using var media = new MediaConnectionCoordinator(sink, reconnect);
+
+        Assert.True(await media.ConnectAsync("phone", "target", true, CancellationToken.None));
+        Assert.True(reconnect.IsEnabled);
+
+        // The remote side dropped: the live connection id is gone while the loop is still armed, which
+        // is exactly when a failed manual attempt used to lose the policy.
+        await sink.DisconnectAsync(CancellationToken.None);
+        Assert.Null(sink.DeviceId);
+        Assert.True(reconnect.IsEnabled);
+
+        Assert.False(await media.ConnectAsync("phone", "other-target", false, CancellationToken.None));
+
+        Assert.True(reconnect.IsEnabled);
+    }
+
+    [Fact]
+    public async Task Failed_first_connect_arms_a_checked_reconnect_preference()
+    {
+        var refused = new RefusedConnection();
+        await using var sink = new A2dpSinkService(_ => refused);
+        await using var reconnect = new A2dpAutoReconnectService(new ArmedReconnectSink());
+        using var media = new MediaConnectionCoordinator(sink, reconnect);
+
+        Assert.False(await media.ConnectAsync("phone", "target", true, CancellationToken.None));
+
+        Assert.True(reconnect.IsEnabled);
+    }
+
+    [Fact]
+    public async Task Selection_change_during_the_disable_await_keeps_the_policy_armed_and_does_not_connect()
+    {
+        var open = new ControlledConnection();
+        open.Release.SetResult();
+        var refused = new RefusedConnection();
+        await using var sink = new A2dpSinkService(id => id == "target" ? open : refused);
+        var delay = new ControllableDelay();
+        await using var reconnect = new A2dpAutoReconnectService(
+            new ArmedReconnectSink(), null, delay.DelayAsync, TimeSpan.FromSeconds(30));
+        using var media = new MediaConnectionCoordinator(sink, reconnect);
+
+        Assert.True(await media.ConnectAsync("phone", "target", true, CancellationToken.None));
+        Assert.True(reconnect.IsEnabled);
+
+        var current = true;
+        var stale = media.ConnectAsync("phone", "other-target", false, CancellationToken.None, () => current);
+        Assert.False(stale.IsCompleted);
+
+        // Selection changes while the stale request holds the gate and awaits the disable.
+        current = false;
+        delay.Release.TrySetResult();
+
+        Assert.False(await stale);
+        Assert.Equal("target", sink.DeviceId);
+        Assert.True(reconnect.IsEnabled);
+    }
+
+    [Fact]
+    public async Task Reconnect_requested_by_this_attempt_wins_over_the_previously_armed_target()
+    {
+        var open = new ControlledConnection();
+        open.Release.SetResult();
+        var refused = new RefusedConnection();
+        await using var sink = new A2dpSinkService(id => id == "target" ? open : refused);
+        var loopSink = new RecordingReconnectSink();
+        await using var reconnect = new A2dpAutoReconnectService(loopSink);
+        using var media = new MediaConnectionCoordinator(sink, reconnect);
+
+        Assert.True(await media.ConnectAsync("phone", "target", true, CancellationToken.None));
+        Assert.Equal("target", loopSink.ArmedDeviceId);
+
+        // The checkbox is still checked, so this attempt explicitly requests reconnect for its target.
+        Assert.False(await media.ConnectAsync("phone", "other-target", true, CancellationToken.None));
+
+        Assert.Equal("other-target", loopSink.ArmedDeviceId);
+    }
+
+    // Records which target the loop was armed for and then stays open, so the loop parks instead of
+    // touching WinRT discovery.
+    private sealed class RecordingReconnectSink : IA2dpReconnectSink
+    {
+        public string? ArmedDeviceId { get; private set; }
+        public bool IsEnabled { get; private set; }
+        public string? DeviceId { get; private set; }
+        public MediaAudioSinkState State { get; private set; } = MediaAudioSinkState.Disabled;
+        public event Action<MediaAudioSinkState>? StateChanged { add { } remove { } }
+
+        public Task<IReadOnlyList<RemoteAudioDeviceInfo>> GetAvailableDevicesAsync(CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult<IReadOnlyList<RemoteAudioDeviceInfo>>(
+                [new RemoteAudioDeviceInfo("target", "Target", null, null), new RemoteAudioDeviceInfo("other-target", "Other", null, null)]);
+        }
+
+        public Task<bool> ConnectAsync(string requestedDeviceId, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ArmedDeviceId = requestedDeviceId;
+            IsEnabled = true;
+            DeviceId = requestedDeviceId;
+            State = MediaAudioSinkState.Opened;
+            return Task.FromResult(true);
+        }
+    }
+
+    // Blocks the loop's state wait (and therefore the await inside DisableAsync) until the test releases
+    // it, then parks until cancellation. That is what lets a selection change land while a stale connect
+    // holds the gate. Release must be set before the service is disposed, or the parked loop would keep
+    // StopLoopAsync waiting.
+    private sealed class ControllableDelay
+    {
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task DelayAsync(TimeSpan duration, CancellationToken cancellationToken)
+        {
+            await Release.Task;
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        }
+    }
+
+    private sealed class RefusedConnection : IA2dpConnection
+    {
+        public string DeviceId => "refused";
+        public AudioPlaybackConnectionState State => AudioPlaybackConnectionState.Closed;
+        public event Action<IA2dpConnection>? StateChanged { add { } remove { } }
+        public Task StartAsync() => Task.CompletedTask;
+        public Task<AudioPlaybackConnectionOpenResultStatus> OpenAsync() =>
+            Task.FromResult(AudioPlaybackConnectionOpenResultStatus.DeniedBySystem);
+        public void Dispose() { }
+    }
+
+    // A reconnect target that is already open, so the loop parks in its state-change wait instead of
+    // touching WinRT discovery or a real AudioPlaybackConnection.
+    private sealed class ArmedReconnectSink : IA2dpReconnectSink
+    {
+        public bool IsEnabled => true;
+        public string? DeviceId => "target";
+        public MediaAudioSinkState State => MediaAudioSinkState.Opened;
+        public event Action<MediaAudioSinkState>? StateChanged { add { } remove { } }
+
+        public Task<IReadOnlyList<RemoteAudioDeviceInfo>> GetAvailableDevicesAsync(CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("An armed target must not trigger discovery.");
+
+        public Task<bool> ConnectAsync(string requestedDeviceId, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("An armed target must not be reconnected by the loop.");
+    }
+
     private sealed class ControlledConnection : IA2dpConnection
     {
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);

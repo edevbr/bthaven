@@ -26,13 +26,14 @@ internal static class WindowsBluetoothDeviceObservationFactory
         ArgumentNullException.ThrowIfNull(update);
 
         var properties = update.Properties;
+        // Every category a reported value names stays in the evidence list, so an audio category is
+        // not lost when the same value also names the phone category.
         var categories = WindowsDevicePropertyReader.Strings(properties, WindowsDevicePropertyNames.Category)
-            .Select(ParseCategory)
-            .Where(category => category != BluetoothDeviceCategory.Unknown)
+            .SelectMany(BluetoothDeviceCategoryText.Detect)
             .Distinct()
             .ToArray();
 
-        var category = categories.FirstOrDefault();
+        var category = BluetoothDeviceProjection.SelectPrimaryCategory(categories);
         return previous with
         {
             ContainerId = WindowsDevicePropertyReader.String(properties, WindowsDevicePropertyNames.ContainerId) ?? previous.ContainerId,
@@ -57,15 +58,19 @@ internal static class WindowsBluetoothDeviceObservationFactory
         BluetoothTransport transport,
         bool? pairingState)
     {
+        // Every category a reported value names stays in the evidence list, so an audio category is
+        // not lost when the same value also names the phone category.
         var categories = WindowsDevicePropertyReader.Strings(properties, WindowsDevicePropertyNames.Category)
-            .Select(ParseCategory)
-            .Where(category => category != BluetoothDeviceCategory.Unknown)
+            .SelectMany(BluetoothDeviceCategoryText.Detect)
             .Distinct()
             .ToArray();
-        var category = categories.FirstOrDefault();
+        // A device that reports both an audio category and a phone category (a smartphone) must stay
+        // categorized as a smartphone, whatever order Windows listed the categories in. The name is
+        // only consulted when Windows reported no category at all.
+        var category = BluetoothDeviceProjection.SelectPrimaryCategory(categories);
         if (category == BluetoothDeviceCategory.Unknown)
         {
-            category = ParseCategory(name);
+            category = BluetoothDeviceCategoryText.FromDeviceName(name);
         }
 
         var capabilities = transport switch
@@ -105,45 +110,5 @@ internal static class WindowsBluetoothDeviceObservationFactory
             || WindowsDevicePropertyReader.Contains(properties, WindowsDevicePropertyNames.BatteryPlusCharging)
             ? capabilities | BluetoothCapabilities.Battery
             : capabilities;
-    }
-
-    private static BluetoothDeviceCategory ParseCategory(string? text)
-    {
-        if (string.IsNullOrWhiteSpace(text))
-        {
-            return BluetoothDeviceCategory.Unknown;
-        }
-
-        var value = text.ToLowerInvariant();
-        if (value.Contains("headphone") || value.Contains("headset") || value.Contains("earbud"))
-        {
-            return BluetoothDeviceCategory.Headphones;
-        }
-        if (value.Contains("speaker") || value.Contains("audio"))
-        {
-            return BluetoothDeviceCategory.Speaker;
-        }
-        if (value.Contains("smartphone") || value.Contains("phone") || value.Contains("mobile"))
-        {
-            return BluetoothDeviceCategory.Smartphone;
-        }
-        if (value.Contains("mouse"))
-        {
-            return BluetoothDeviceCategory.Mouse;
-        }
-        if (value.Contains("keyboard") || value.Contains("keypad"))
-        {
-            return BluetoothDeviceCategory.Keyboard;
-        }
-        if (value.Contains("controller") || value.Contains("gamepad"))
-        {
-            return BluetoothDeviceCategory.Controller;
-        }
-        if (value.Contains("peripheral"))
-        {
-            return BluetoothDeviceCategory.Peripheral;
-        }
-
-        return BluetoothDeviceCategory.Unknown;
     }
 }

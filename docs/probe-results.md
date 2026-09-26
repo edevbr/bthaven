@@ -1,6 +1,8 @@
 # Phase 0 probe results
 
-This file is the sanitized evidence ledger for the current Windows machine. It is updated from command output, not from compilation alone. Raw logs stay out of git because they can contain device names, IDs, Bluetooth addresses, endpoint names, and local paths.
+This file is the sanitized evidence ledger for the Windows development machine. It is updated from command output, not from compilation alone. Raw logs stay out of git because they can contain device names, IDs, Bluetooth addresses, endpoint names, and local paths.
+
+> **Historical snapshot.** Every measurement below was recorded on `2026-09-01` at commit `606606e9615e44b8e714be7e1d016fb4d989d33b`, which is not the current HEAD. The probe results, test counts and status summary describe that revision only; they were not re-measured for later revisions and must not be read as current evidence.
 
 ## Environment
 

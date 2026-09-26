@@ -62,6 +62,9 @@ public static class BluetoothDeviceProjection
     {
         ArgumentNullException.ThrowIfNull(observation);
 
+        // The reported list is evidence and outranks the single scalar, which an adapter may have
+        // derived from the device name or resolved from one value only.
+        var reportedCategory = SelectPrimaryCategory(observation.Categories);
         return new BluetoothDeviceModel
         {
             Id = BluetoothDeviceIdentity.GetLogicalId(observation),
@@ -71,14 +74,14 @@ public static class BluetoothDeviceProjection
             Model = observation.Model,
             Address = observation.Address,
             Transport = observation.Transport,
-            Category = observation.Category != BluetoothDeviceCategory.Unknown
-                ? observation.Category
-                : observation.Categories.FirstOrDefault(),
+            Category = reportedCategory != BluetoothDeviceCategory.Unknown
+                ? reportedCategory
+                : observation.Category,
             IsPaired = observation.IsPaired ?? false,
             IsConnected = observation.IsConnected ?? false,
             IsPresent = observation.IsPresent ?? false,
             Rssi = observation.Rssi,
-            Capabilities = observation.Capabilities,
+            Capabilities = ProjectCapabilities(observation.Capabilities, observation.Categories),
             Endpoints =
             [
                 new BluetoothEndpointReference
@@ -97,6 +100,81 @@ public static class BluetoothDeviceProjection
             LastUpdated = observation.ObservedAt,
         };
     }
+
+    /// <summary>
+    /// Adds <see cref="BluetoothCapabilities.MediaAudio"/> when Windows itself reported an
+    /// audio device category for the observation.
+    /// </summary>
+    /// <remarks>
+    /// Only <see cref="BluetoothDeviceObservation.Categories"/> is trusted. That list is filled
+    /// from the Windows AEP category property, whereas the single
+    /// <see cref="BluetoothDeviceObservation.Category"/> may be derived from the device name by an
+    /// adapter, so a name guess must never widen the filter. <see
+    /// cref="BluetoothCapabilities.PhoneCalls"/> is deliberately never inferred: no observed
+    /// category, profile or public API result in this product proves a call profile.
+    /// </remarks>
+    public static BluetoothCapabilities ProjectCapabilities(
+        BluetoothCapabilities observed,
+        IEnumerable<BluetoothDeviceCategory> reportedCategories)
+    {
+        ArgumentNullException.ThrowIfNull(reportedCategories);
+
+        return reportedCategories.Any(IsAudioCategory)
+            ? observed | BluetoothCapabilities.MediaAudio
+            : observed;
+    }
+
+    /// <summary>
+    /// Chooses the single category of a device when Windows reported more than one observed category.
+    /// </summary>
+    /// <remarks>
+    /// Windows reports every applicable AEP category, and a paired smartphone commonly carries both an
+    /// audio category (A2DP) and a phone category, sometimes across different endpoints of the same
+    /// logical device. Taking the first reported value would depend on the order inside the property,
+    /// which would demote the phone to a speaker and hide it from the smartphone filter and the HFP
+    /// gate. Precedence is explicit for that reason: phone evidence wins. It only orders categories
+    /// that were actually observed, so it never invents one, and
+    /// <see cref="BluetoothCapabilities.MediaAudio"/> keeps coming from the audio categories
+    /// themselves rather than from this choice.
+    /// </remarks>
+    public static BluetoothDeviceCategory SelectPrimaryCategory(
+        IEnumerable<BluetoothDeviceCategory> reportedCategories)
+    {
+        ArgumentNullException.ThrowIfNull(reportedCategories);
+
+        // One pass keeps the reported order for equal precedence and avoids sorting a list that is
+        // never longer than the handful of categories Windows reports for one device. Unknown ranks
+        // below every known category, so it is returned only when nothing else was reported.
+        var primary = BluetoothDeviceCategory.Unknown;
+        var primaryPrecedence = int.MaxValue;
+        foreach (var category in reportedCategories)
+        {
+            var precedence = CategoryPrecedence(category);
+            if (precedence < primaryPrecedence)
+            {
+                primaryPrecedence = precedence;
+                primary = category;
+            }
+        }
+
+        return primary;
+    }
+
+    private static int CategoryPrecedence(BluetoothDeviceCategory category) => category switch
+    {
+        BluetoothDeviceCategory.Smartphone => 0,
+        BluetoothDeviceCategory.Headphones => 1,
+        BluetoothDeviceCategory.Speaker => 2,
+        BluetoothDeviceCategory.Controller => 3,
+        BluetoothDeviceCategory.Keyboard => 4,
+        BluetoothDeviceCategory.Mouse => 5,
+        BluetoothDeviceCategory.Peripheral => 6,
+        BluetoothDeviceCategory.Other => 7,
+        _ => 8,
+    };
+
+    private static bool IsAudioCategory(BluetoothDeviceCategory category) =>
+        category is BluetoothDeviceCategory.Headphones or BluetoothDeviceCategory.Speaker;
 }
 
 public static class BluetoothDeviceFilterMatcher

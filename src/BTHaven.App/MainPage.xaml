@@ -268,7 +268,7 @@
                                                    TextTrimming="CharacterEllipsis" MaxLines="1"
                                                    ToolTipService.ToolTip="{Binding TelemetryText}" />
                                     </StackPanel>
-                                    <ToggleSwitch Grid.Column="1" Tag="{Binding}"
+                                    <ToggleSwitch Grid.Column="1" Tag="{Binding Id}"
                                                   IsOn="{Binding MediaEnabled}"
                                                   IsEnabled="{Binding MediaToggleEnabled}"
                                                   Toggled="MediaToggleSwitch_Toggled"

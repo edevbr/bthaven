@@ -34,6 +34,7 @@ public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
     private readonly string logDirectory;
     private readonly string sessionId = Guid.NewGuid().ToString("N");
     private long sequence;
+    private string? lastWrittenPath;
 
     public TraceDiagnosticLogger(string? logDirectory = null)
     {
@@ -256,7 +257,14 @@ public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
                 writer.WriteLine(line);
                 writer.Flush();
                 stream.Flush(flushToDisk: true);
-                PruneOldFiles();
+                // Retention only has to run when a write rolls over to another file: log files are
+                // created here and nowhere else, so nothing can age out between rollovers. The first
+                // write of a session prunes too, which enforces the limit at startup.
+                if (!string.Equals(path, lastWrittenPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    lastWrittenPath = path;
+                    PruneOldFiles();
+                }
             }
         }
         catch (Exception exception)

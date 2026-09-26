@@ -151,4 +151,57 @@ public sealed class TraceDiagnosticLoggerTests
         }
     }
 
+    [Fact]
+    [Trait("Category", "Integration")]
+    public void Retention_prunes_on_a_new_log_file_instead_of_on_every_write()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "bthaven-logger-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var today = DateTime.UtcNow.ToString("yyyyMMdd");
+            // A full file forces the first write to roll over to "-01".
+            File.WriteAllBytes(
+                Path.Combine(directory, $"bthaven-{today}.jsonl"),
+                new byte[10 * 1024 * 1024]);
+            for (var index = 0; index < 41; index++)
+            {
+                var older = Path.Combine(directory, $"bthaven-old-{index:00}.jsonl");
+                File.WriteAllText(older, "{}\n");
+                File.SetLastWriteTimeUtc(older, DateTime.UtcNow.AddHours(-index - 1));
+            }
+
+            var logger = new TraceDiagnosticLogger(directory);
+            logger.Info("Test.FirstWrite");
+
+            Assert.Equal(40, LogFiles(directory).Length);
+
+            // A file that appears between rollovers survives, because retention no longer runs on
+            // every single write.
+            var lateArrival = Path.Combine(directory, "bthaven-late.jsonl");
+            File.WriteAllText(lateArrival, "{}\n");
+            File.SetLastWriteTimeUtc(lateArrival, DateTime.UtcNow.AddHours(-50));
+
+            logger.Info("Test.SecondWrite");
+
+            Assert.True(File.Exists(lateArrival));
+
+            // The next rollover prunes again, so the retained file count stays bounded.
+            var current = logger.CurrentLogPath;
+            Assert.NotNull(current);
+            File.WriteAllBytes(current!, new byte[10 * 1024 * 1024]);
+
+            logger.Info("Test.ThirdWrite");
+
+            Assert.False(File.Exists(lateArrival));
+            Assert.Equal(40, LogFiles(directory).Length);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    private static string[] LogFiles(string directory) =>
+        Directory.GetFiles(directory, "bthaven-*.jsonl");
 }

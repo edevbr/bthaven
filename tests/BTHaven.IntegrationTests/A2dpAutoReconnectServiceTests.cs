@@ -353,6 +353,96 @@ public sealed class A2dpAutoReconnectServiceTests
         Assert.Equal(1, sink.DiscoveryCalls);
     }
 
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task Connect_fault_retries_with_the_backoff_schedule_instead_of_killing_the_loop()
+    {
+        var sink = new FakeReconnectSink
+        {
+            AvailableDevices = [CreateTarget("target")],
+            ThrowOnConnect = true,
+        };
+        var delay = new ControlledDelay(completedCalls: 1);
+        await using var service = CreateService(sink, delay);
+
+        await service.EnableAsync("target");
+
+        // Before the fix the loop faulted on the first connect and never attempted another one.
+        await sink.SecondConnectionStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(service.IsEnabled);
+        Assert.Contains(TimeSpan.FromSeconds(1), delay.Durations);
+        await service.DisableAsync();
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task Unexpected_loop_fault_reports_reconnect_as_disabled()
+    {
+        var sink = new FakeReconnectSink
+        {
+            AvailableDevices = [CreateTarget("target")],
+            ThrowOnConnect = true,
+        };
+        var logger = new LoopFailureLogger();
+        var delay = new ThrowingDelay();
+        await using var service = CreateService(sink, delay.DelayAsync, logger);
+
+        await service.EnableAsync("target");
+
+        await logger.LoopFailed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.False(service.IsEnabled);
+        Assert.Contains("A2DP.AutoReconnect.LoopFailed", logger.Events);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task Unexpected_cancellation_from_the_loop_is_reported_instead_of_swallowed()
+    {
+        var sink = new FakeReconnectSink
+        {
+            AvailableDevices = [CreateTarget("target")],
+            ThrowOnConnect = true,
+        };
+        var logger = new LoopFailureLogger();
+        await using var service = new A2dpAutoReconnectService(
+            sink, logger, new ThrowingCanceledDelay().DelayAsync, TimeSpan.FromMilliseconds(30));
+
+        await service.EnableAsync("target");
+
+        // The OCE does not come from this loop's own source, so it must end the policy honestly.
+        await logger.LoopFailed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.False(service.IsEnabled);
+        Assert.Contains("A2DP.AutoReconnect.LoopFailed", logger.Events);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task Disabling_the_loop_is_not_reported_as_a_loop_failure()
+    {
+        var sink = new FakeReconnectSink { AvailableDevices = [CreateTarget("target")] };
+        var logger = new LoopFailureLogger();
+        var delay = new ControlledDelay(completedCalls: 0);
+        await using var service = new A2dpAutoReconnectService(
+            sink, logger, delay.DelayAsync, TimeSpan.FromMilliseconds(30));
+
+        await service.EnableAsync("target");
+        await delay.FirstCallStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await service.DisableAsync();
+
+        Assert.False(service.IsEnabled);
+        Assert.DoesNotContain("A2DP.AutoReconnect.LoopFailed", logger.Events);
+    }
+
+    private static A2dpAutoReconnectService CreateService(
+        FakeReconnectSink sink,
+        Func<TimeSpan, CancellationToken, Task> delayAsync,
+        IWindowsDiagnosticLogger logger)
+        => new(sink, logger, delayAsync, TimeSpan.FromMilliseconds(30));
+
     private static A2dpAutoReconnectService CreateService(
         FakeReconnectSink sink,
         ControlledDelay delay,
@@ -365,6 +455,54 @@ public sealed class A2dpAutoReconnectServiceTests
 
     private static RemoteAudioDeviceInfo CreateTarget(string id)
         => new(id, "Target", null, null);
+
+    private sealed class ThrowingDelay
+    {
+        public Task DelayAsync(TimeSpan duration, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("Simulated scheduler failure.");
+    }
+
+    // Cancellation that does not come from the service's own loop source.
+    private sealed class ThrowingCanceledDelay
+    {
+        public Task DelayAsync(TimeSpan duration, CancellationToken cancellationToken) =>
+            throw new OperationCanceledException("Simulated unrelated cancellation.");
+    }
+
+    private sealed class LoopFailureLogger : IWindowsDiagnosticLogger
+    {
+        public TaskCompletionSource<bool> LoopFailed { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public ConcurrentQueue<string> Events { get; } = new();
+
+        public void Trace(string eventName, IReadOnlyDictionary<string, object?>? fields = null) => Track(eventName);
+
+        public void Debug(string eventName, IReadOnlyDictionary<string, object?>? fields = null) => Track(eventName);
+
+        public void Info(string eventName, IReadOnlyDictionary<string, object?>? fields = null) => Track(eventName);
+
+        public void Warning(string eventName, IReadOnlyDictionary<string, object?>? fields = null) => Track(eventName);
+
+        public void Error(string eventName, Exception exception, IReadOnlyDictionary<string, object?>? fields = null) => Track(eventName);
+
+        public void Critical(string eventName, Exception exception, IReadOnlyDictionary<string, object?>? fields = null) => Track(eventName);
+
+        public IReadOnlyList<string> ReadRecent(int maxLines = 2000, bool redactSensitive = false) => [];
+
+        public void Flush()
+        {
+        }
+
+        private void Track(string eventName)
+        {
+            Events.Enqueue(eventName);
+            if (eventName == "A2DP.AutoReconnect.LoopFailed")
+            {
+                LoopFailed.TrySetResult(true);
+            }
+        }
+    }
 
     private sealed class ControlledDelay
     {
@@ -506,6 +644,8 @@ public sealed class A2dpAutoReconnectServiceTests
             return AvailableDevices;
         }
 
+        public bool ThrowOnConnect { get; init; }
+
         public Task<bool> ConnectAsync(string requestedDeviceId, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -513,6 +653,11 @@ public sealed class A2dpAutoReconnectServiceTests
             if (ConnectCalls == 2)
             {
                 SecondConnectionStarted.TrySetResult(true);
+            }
+
+            if (ThrowOnConnect)
+            {
+                throw new InvalidOperationException("Simulated connect failure.");
             }
 
             var connected = ConnectionResults.Count == 0 || ConnectionResults.Dequeue();

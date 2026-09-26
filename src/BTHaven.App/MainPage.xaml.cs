@@ -31,11 +31,13 @@ public sealed partial class MainPage : Page
     private readonly SemaphoreSlim refreshGate = new(1, 1);
     private readonly OperationLifetime operations = new();
     private readonly MediaConnectionCoordinator media;
+    // Valor neutro do slider de volume remoto: usado quando nao existe leitura real
+    // do dispositivo (mesmo valor inicial declarado em MainPage.xaml).
+    private const double NeutralRemoteVolume = 0.5;
     private ContentDialog? activeDialog;
     private string? selectedDeviceId;
     private string? selectedA2dpDeviceId;
     private string? selectedHfpTransportId;
-    private string? selectedOutputEndpointId;
     private BluetoothDeviceInspectionSnapshot? selectedInspection;
     private RemoteVolumeStatus? remoteVolumeStatus;
     private bool suppressMediaToggleEvents;
@@ -175,13 +177,14 @@ public sealed partial class MainPage : Page
                 devices[device.Id] = device;
             }
             media.Prune(devices);
-            var selectedConnectionChanged = previousSelectedDevice is not null
+            var selectedCapabilityChanged = previousSelectedDevice is not null
                 && devices.TryGetValue(previousSelectedDevice.Id, out var refreshedSelectedDevice)
-                && !HasSameConnectionProvenance(previousSelectedDevice, refreshedSelectedDevice);
-            if (selectedConnectionChanged)
+                && !DeviceCapabilityProvenance.IsSame(previousSelectedDevice, refreshedSelectedDevice);
+            if (selectedCapabilityChanged)
             {
                 selectionEpoch++;
                 selectedInspection = null;
+                ResetSelectedCapabilities();
             }
             isRefreshingDeviceInventory = true;
             try
@@ -200,7 +203,7 @@ public sealed partial class MainPage : Page
                 && devices.TryGetValue(selectedDeviceId, out var selectedDevice))
             {
                 RenderSelection(selectedDevice);
-                if (selectedConnectionChanged)
+                if (selectedCapabilityChanged)
                 {
                     _ = RefreshSelectedDeviceCapabilitiesAsync(selectedDevice.Id, selectionEpoch);
                 }
@@ -209,11 +212,9 @@ public sealed partial class MainPage : Page
             var renderEndpoints = await endpointManager.GetEndpointsAsync(AudioEndpointDirection.Render, lifetime.Token);
             OutputEndpointComboBox.ItemsSource = renderEndpoints;
             var defaultEndpoint = renderEndpoints.FirstOrDefault(endpoint => endpoint.IsDefault);
-            if (defaultEndpoint is not null)
-            {
-                OutputEndpointComboBox.SelectedItem = defaultEndpoint;
-                selectedOutputEndpointId = defaultEndpoint.Id;
-            }
+            // O ComboBox e a unica fonte do endpoint escolhido; sem padrao ele fica vazio,
+            // entao o log nao pode citar um endpoint que nao esta mais selecionado.
+            OutputEndpointComboBox.SelectedItem = defaultEndpoint;
 
             var connectedCount = currentDevices.Count(device => device.IsConnected);
             var pairedCount = currentDevices.Count(device => device.IsPaired);
@@ -300,7 +301,7 @@ public sealed partial class MainPage : Page
         });
 
         var selectedDeviceUpdated = false;
-        var selectedConnectionChanged = false;
+        var selectedCapabilityChanged = false;
         var refreshChangedDeviceTelemetry = false;
         var replaceInFlightTelemetry = false;
         if (change.Kind == BluetoothDeviceChangeKind.Removed)
@@ -316,8 +317,13 @@ public sealed partial class MainPage : Page
             if (selectedTargetMapsRemovedDevice || selectedTargetIsRemovedEndpoint)
             {
                 selectedA2dpDeviceId = null;
-                MediaAudioButton.IsEnabled = false;
                 A2dpTargetText.Text = "Alvo A2DP removido; aguardando nova consulta";
+                // O alvo deixou de existir: a linha reconsulta em vez de ficar desabilitada.
+                BluetoothDeviceModel? remainingSelection = selectedDeviceId is not null
+                    && devices.TryGetValue(selectedDeviceId, out var selected)
+                        ? selected
+                        : null;
+                RenderMediaAudioButtonState(remainingSelection, allowRediscovery: true);
             }
         }
         else if (change.Device is not null)
@@ -325,19 +331,22 @@ public sealed partial class MainPage : Page
             devices.TryGetValue(change.DeviceId, out var previousDevice);
             devices[change.DeviceId] = change.Device;
             var connectionProvenanceChanged = previousDevice is not null
-                && !HasSameConnectionProvenance(previousDevice, change.Device);
+                && !DeviceCapabilityProvenance.IsSameConnection(previousDevice, change.Device);
+            var capabilityProvenanceChanged = previousDevice is not null
+                && !DeviceCapabilityProvenance.IsSame(previousDevice, change.Device);
             replaceInFlightTelemetry = connectionProvenanceChanged;
             refreshChangedDeviceTelemetry = previousDevice is null || connectionProvenanceChanged;
             selectedDeviceUpdated = SameId(selectedDeviceId, change.DeviceId);
-            selectedConnectionChanged = selectedDeviceUpdated && connectionProvenanceChanged;
+            selectedCapabilityChanged = selectedDeviceUpdated && capabilityProvenanceChanged;
             if (connectionProvenanceChanged)
             {
                 batteryTelemetry.Invalidate(change.Device.Id);
             }
-            if (selectedConnectionChanged)
+            if (selectedCapabilityChanged)
             {
                 selectionEpoch++;
                 selectedInspection = null;
+                ResetSelectedCapabilities();
             }
 
             if (selectedDeviceUpdated)
@@ -350,8 +359,8 @@ public sealed partial class MainPage : Page
                 if (selectedTargetIsUpdatedEndpoint || selectedTargetMappingsChangedDevice)
                 {
                     selectedA2dpDeviceId = null;
-                    MediaAudioButton.IsEnabled = false;
                     A2dpTargetText.Text = "Alvo A2DP: aguardando nova consulta";
+                    RenderMediaAudioButtonState(change.Device, allowRediscovery: true);
                 }
                 if (change.Device.Category != BluetoothDeviceCategory.Smartphone)
                 {
@@ -370,7 +379,7 @@ public sealed partial class MainPage : Page
             && devices.TryGetValue(selectedDeviceId, out var selectedDevice))
         {
             RenderSelection(selectedDevice);
-            if (selectedConnectionChanged)
+            if (selectedCapabilityChanged)
             {
                 _ = RefreshSelectedDeviceCapabilitiesAsync(selectedDevice.Id, selectionEpoch);
             }
@@ -460,10 +469,7 @@ public sealed partial class MainPage : Page
                 > 1 => $"Alvos A2DP ambíguos: {matchingTargets.Length}; conexão não iniciada.",
                 _ => $"Alvo A2DP não exposto para {device.Name}.",
             };
-            MediaAudioButton.IsEnabled = selectedA2dpDeviceId is not null;
-            MediaAudioButton.Content = selectedA2dpDeviceId is null
-                ? "Nenhum alvo A2DP confirmado"
-                : "Ativar áudio do smartphone";
+            RenderMediaAudioButtonState(device, allowRediscovery: false);
 
             IReadOnlyList<PhoneLineTransportModel> hfpTargets = [];
             var matchingHfpTargets = Array.Empty<PhoneLineTransportModel>();
@@ -547,12 +553,36 @@ public sealed partial class MainPage : Page
                 return;
             }
 
-            A2dpTargetText.Text = "Falha ao consultar o alvo A2DP; consulte Logs.";
-            HfpTransportText.Text = "Falha ao consultar o transporte HFP; consulte Logs.";
+            // Uma consulta que falhou nao pode deixar os botoes presos em "Consultando..." nem
+            // manter alvos anteriores: as duas identidades sao descartadas e cada acao volta a
+            // ser uma reconsulta explicita. O try cobre A2DP, HFP e volume remoto no mesmo
+            // pipeline, entao nenhuma superficie afirma qual etapa falhou - so que as
+            // capacidades nao foram atualizadas.
+            selectedA2dpDeviceId = null;
+            selectedHfpTransportId = null;
+            A2dpTargetText.Text = "Falha ao atualizar capacidades; consulte Logs.";
+            RenderMediaAudioButtonState(device, allowRediscovery: true);
+
+            var hfpApplicable = device?.Category == BluetoothDeviceCategory.Smartphone;
+            HfpTransportText.Text = "Falha ao atualizar capacidades; consulte Logs.";
+            HfpEnableButton.Content = hfpApplicable
+                ? "Reconsultar transporte HFP"
+                : "HFP disponível apenas para smartphones";
+            HfpEnableButton.IsEnabled = hfpApplicable && !disposed;
+            // A falha precisa substituir a mensagem da consulta: "HFP disponivel para teste"
+            // nao pode sobreviver a uma consulta que nao confirmou nada.
+            HfpStatusInfoBar.Severity = hfpApplicable ? InfoBarSeverity.Warning : InfoBarSeverity.Informational;
+            HfpStatusInfoBar.Title = hfpApplicable
+                ? "Falha ao atualizar capacidades"
+                : "HFP não aplicável";
+            HfpStatusInfoBar.Message = hfpApplicable
+                ? "Não foi possível atualizar as capacidades deste dispositivo; repita a consulta ou consulte Logs."
+                : "A ativação HFP só é suportada para dispositivos classificados como smartphone.";
+
             RemoteVolumeInfoBar.Severity = InfoBarSeverity.Error;
-            RemoteVolumeInfoBar.Title = "Falha ao consultar volume remoto";
-            RemoteVolumeInfoBar.Message = "O estado de volume não foi confirmado; consulte Logs.";
-            RemoteVolumeStatusText.Text = "Volume remoto: falha na consulta";
+            RemoteVolumeInfoBar.Title = "Falha ao atualizar capacidades";
+            RemoteVolumeInfoBar.Message = "Não foi possível atualizar as capacidades deste dispositivo; use Reconsultar alvo A2DP para repetir a consulta ou consulte Logs.";
+            RemoteVolumeStatusText.Text = "Volume remoto: não confirmado; consulte Logs.";
         }
     }
 
@@ -633,14 +663,25 @@ public sealed partial class MainPage : Page
             ["returnedLines"] = lines.Count,
             ["redacted"] = false,
         });
+        // A janela compacta (e a escala de texto alta) fica abaixo da antiga largura
+        // mínima fixa: o painel usa o espaço disponível menos as margens do ContentDialog
+        // e nunca passa da janela (sem mínimo que force overflow). Sem XamlRoot medido o
+        // diálogo nem abre, então vale o tamanho confortável.
+        var availableSize = XamlRoot?.Size ?? default;
+        var logWidth = availableSize.Width > 0
+            ? Math.Min(720, Math.Max(0, availableSize.Width - 96))
+            : 720;
+        var logHeight = availableSize.Height > 0
+            ? Math.Min(420, Math.Max(0, availableSize.Height - 160))
+            : 420;
         var logBox = new TextBox
         {
             Text = lines.Count == 0 ? "Nenhum evento gravado ainda." : string.Join(Environment.NewLine, lines),
             IsReadOnly = true,
             AcceptsReturn = true,
             TextWrapping = TextWrapping.NoWrap,
-            MinWidth = 720,
-            MinHeight = 420,
+            Width = logWidth,
+            Height = logHeight,
             FontFamily = new FontFamily("Cascadia Mono"),
         };
         var dialog = new ContentDialog
@@ -648,8 +689,6 @@ public sealed partial class MainPage : Page
             Title = $"Logs locais ({lines.Count} eventos)",
             Content = new ScrollViewer
             {
-                MaxWidth = 900,
-                MaxHeight = 540,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 Content = logBox,
@@ -689,26 +728,49 @@ public sealed partial class MainPage : Page
     private void MediaAudioButton_Click(object sender, RoutedEventArgs e) =>
         _ = RunOperationAsync(MediaAudioAsync);
 
+    // O alvo confirmado habilita a ação; sem alvo o botão reinicia a descoberta (o que
+    // também vale depois de uma falha de consulta) em vez de virar beco sem saída.
+    private void RenderMediaAudioButtonState(BluetoothDeviceModel? device, bool allowRediscovery)
+    {
+        var state = MediaAudioActionState.Resolve(
+            hasConfirmedTarget: selectedA2dpDeviceId is not null,
+            supportsMedia: device is not null && DeviceRowViewModel.SupportsMediaToggle(device),
+            allowRediscovery: allowRediscovery,
+            disposed: disposed);
+        MediaAudioButton.Content = state.Kind switch
+        {
+            MediaAudioActionKind.Activate => "Ativar áudio do smartphone",
+            MediaAudioActionKind.Rediscover => "Reconsultar alvo A2DP",
+            _ => "Áudio A2DP indisponível para este dispositivo",
+        };
+        MediaAudioButton.IsEnabled = state.Enabled;
+    }
+
     private async Task MediaAudioAsync()
     {
         logger.Info("App.MediaAudioButton.Clicked", new Dictionary<string, object?>
         {
             ["deviceId"] = selectedDeviceId,
             ["a2dpDeviceId"] = selectedA2dpDeviceId,
-            ["outputEndpointId"] = selectedOutputEndpointId,
+            ["outputEndpointId"] = (OutputEndpointComboBox.SelectedItem as AudioEndpointModel)?.Id,
         });
-        var requestedA2dpDeviceId = selectedA2dpDeviceId;
-        if (requestedA2dpDeviceId is null)
-        {
-            StatusInfoBar.Severity = InfoBarSeverity.Warning;
-            StatusInfoBar.Message = "Nenhum alvo A2DP oficial foi encontrado para este dispositivo.";
-            return;
-        }
-
         var requestedDeviceId = selectedDeviceId;
         var epoch = selectionEpoch;
         if (requestedDeviceId is null || !IsCurrentSelection(requestedDeviceId, epoch))
         {
+            return;
+        }
+
+        var requestedA2dpDeviceId = selectedA2dpDeviceId;
+        if (requestedA2dpDeviceId is null)
+        {
+            // Sem alvo confirmado o botao repete a descoberta; o estado de capacidade anterior
+            // (alvo HFP, InfoBar, volume) e descartado antes, para que uma falha nao deixe
+            // alvos antigos acionaveis.
+            ResetSelectedCapabilities();
+            StatusInfoBar.Severity = InfoBarSeverity.Informational;
+            StatusInfoBar.Message = "Consultando o alvo A2DP deste dispositivo novamente.";
+            _ = RefreshSelectedDeviceCapabilitiesAsync(requestedDeviceId, epoch);
             return;
         }
 
@@ -763,9 +825,12 @@ public sealed partial class MainPage : Page
         }
         finally
         {
-            if (IsCurrentSelection(requestedDeviceId, epoch))
+            if (IsCurrentSelection(requestedDeviceId, epoch)
+                && devices.TryGetValue(requestedDeviceId, out var currentDevice))
             {
-                MediaAudioButton.IsEnabled = selectedA2dpDeviceId is not null && !disposed;
+                // Esta ação só chega aqui com um alvo A2DP já confirmado para o
+                // dispositivo, então a reconsulta continua disponível.
+                RenderMediaAudioButtonState(currentDevice, allowRediscovery: true);
             }
         }
     }
@@ -987,7 +1052,6 @@ public sealed partial class MainPage : Page
             return;
         }
 
-        selectedOutputEndpointId = endpoint.Id;
         logger.Info("App.AudioEndpoint.Selected", new Dictionary<string, object?>
         {
             ["endpointId"] = endpoint.Id,
@@ -1025,7 +1089,8 @@ public sealed partial class MainPage : Page
         SelectedDeviceStatus.Visibility = Visibility.Visible;
         DetailSelectorBar.Visibility = Visibility.Visible;
         SelectedDeviceName.Text = device.Name;
-        SelectedDeviceSubtitle.Text = $"{device.Category} · observado em {device.LastUpdated.ToLocalTime():HH:mm:ss}";
+        SelectedDeviceSubtitle.Text =
+            $"{BluetoothDeviceTextFormatter.FormatCategory(device.Category)} · observado em {device.LastUpdated.ToLocalTime():HH:mm:ss}";
         var connectedEndpointCount = device.Endpoints.Count(endpoint => endpoint.IsConnected == true);
         ConnectionStateText.Text = device.IsConnected
             ? connectedEndpointCount > 1
@@ -1036,21 +1101,28 @@ public sealed partial class MainPage : Page
                 : device.IsPaired
                     ? "Emparelhado / desconectado"
                     : "Desconectado";
-        TransportText.Text = device.Transport.ToString();
+        TransportText.Text = BluetoothDeviceTextFormatter.FormatTransport(device.Transport);
         ConnectionTransportText.Text =
-            BluetoothEndpointSelection.SelectPreferredConnection(device)?.Transport.ToString()
-            ?? "Não exposto pelo Windows";
+            BluetoothEndpointSelection.SelectPreferredConnection(device) is { } preferredEndpoint
+                ? BluetoothDeviceTextFormatter.FormatTransport(preferredEndpoint.Transport)
+                : "Não exposto pelo Windows";
         RssiText.Text = device.Rssi is int rssi ? FormatRssi(rssi) : "Não exposto pelo Windows";
         DeviceObservedText.Text = device.LastUpdated.ToLocalTime().ToString("HH:mm:ss");
         AddressText.Text = device.Address ?? "Não exposto pelo Windows";
         ContainerIdText.Text = device.ContainerId ?? "Não exposto pelo Windows";
         RenderSelectedTelemetry(
             batteryTelemetry.TryGet(device.Id, out var telemetry) ? telemetry : null);
-        CapabilitiesText.Text = FormatCapabilities(device);
+        CapabilitiesText.Text = BluetoothDeviceTextFormatter.FormatCapabilities(device.Capabilities);
         InspectButton.IsEnabled = !disposed;
-        if (selectedInspection?.DeviceId == device.Id)
+        if (selectedInspection is not null && SameId(selectedInspection.DeviceId, device.Id))
         {
             RenderInspection(selectedInspection);
+        }
+        else
+        {
+            // Diagnóstico preserva a aba entre trocas de dispositivo; sem isso o
+            // relatório do dispositivo anterior continuaria visível sob o novo nome.
+            ResetInspectionSurface();
         }
     }
 
@@ -1089,9 +1161,14 @@ public sealed partial class MainPage : Page
         HfpStatusInfoBar.Title = "HFP aguardando teste";
         HfpStatusInfoBar.Message = "Selecione um smartphone e use o botão para solicitar o acesso real ao transporte telefônico.";
         InspectButton.IsEnabled = false;
+        ResetInspectionSurface();
+        RenderRemoteVolumeStatus(null);
+    }
+
+    private void ResetInspectionSurface()
+    {
         InspectionStatusText.Text = "Nenhuma inspeção executada";
         InspectionTextBox.Text = "Selecione um dispositivo e execute a inspeção detalhada.";
-        RenderRemoteVolumeStatus(null);
     }
 
     private void RenderRemoteVolumeStatus(RemoteVolumeStatus? status)
@@ -1103,12 +1180,23 @@ public sealed partial class MainPage : Page
             RemoteVolumeInfoBar.Title = "Volume remoto aguardando consulta";
             RemoteVolumeInfoBar.Message = "Selecione um dispositivo para consultar a capacidade real.";
             RemoteVolumeStatusText.Text = "Volume remoto: aguardando seleção";
+            // Sem dispositivo nao existe leitura: o controle volta ao neutro e desabilitado
+            // para nao exibir o valor do dispositivo anterior.
+            RemoteVolumeSlider.Value = NeutralRemoteVolume;
             RemoteVolumeSlider.IsEnabled = false;
             RemoteVolumeButton.IsEnabled = false;
             return;
         }
 
-        var canControl = status.CanControl && selectedDeviceId is not null && !disposed;
+        // O slider representa o nivel lido do dispositivo; sem leitura real ele volta ao
+        // neutro e fica desabilitado, para nao manter o valor do dispositivo anterior nem
+        // sugerir um valor atual que o Windows nao informou.
+        var level = status.Level is float reported && reported is >= 0f and <= 1f
+            ? reported
+            : (float?)null;
+        RemoteVolumeSlider.Value = level ?? NeutralRemoteVolume;
+
+        var canControl = status.CanControl && level is not null && selectedDeviceId is not null && !disposed;
         RemoteVolumeInfoBar.Severity = status.Availability switch
         {
             RemoteVolumeAvailability.Available => InfoBarSeverity.Success,
@@ -1123,8 +1211,8 @@ public sealed partial class MainPage : Page
             _ => "Volume remoto desconhecido",
         };
         RemoteVolumeInfoBar.Message = status.Message ?? "O Windows não retornou uma explicação adicional.";
-        RemoteVolumeStatusText.Text = status.Level is float level
-            ? $"Volume remoto: {level:P0} · origem: {status.Source}"
+        RemoteVolumeStatusText.Text = level is float shownLevel
+            ? $"Volume remoto: {shownLevel:P0} · origem: {status.Source}"
             : $"Volume remoto: {status.Availability} · origem: {status.Source}";
         RemoteVolumeSlider.IsEnabled = canControl;
         RemoteVolumeButton.IsEnabled = canControl;
@@ -1138,14 +1226,4 @@ public sealed partial class MainPage : Page
     }
 
 
-    private static string FormatCapabilities(BluetoothDeviceModel device)
-    {
-        var values = new List<string>();
-        if (device.Capabilities.HasFlag(BluetoothCapabilities.Classic)) values.Add("Bluetooth Classic");
-        if (device.Capabilities.HasFlag(BluetoothCapabilities.Ble)) values.Add("Bluetooth LE");
-        if (device.Capabilities.HasFlag(BluetoothCapabilities.MediaAudio)) values.Add("Media audio");
-        if (device.Capabilities.HasFlag(BluetoothCapabilities.PhoneCalls)) values.Add("Phone calls");
-        if (device.Capabilities.HasFlag(BluetoothCapabilities.Battery)) values.Add("Battery property");
-        return values.Count == 0 ? "Nenhuma capacidade de perfil confirmada" : string.Join(" · ", values);
-    }
 }

@@ -1,5 +1,6 @@
 using BTHaven.Core.Devices;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using Windows.Storage;
 
 namespace BTHaven_App;
@@ -44,28 +45,33 @@ public sealed partial class MainPage
     private void ReconcileRowsAndSelection(IReadOnlyList<BluetoothDeviceModel> visible)
     {
         var nextId = BluetoothDeviceSelectionPolicy.Resolve(visible, selectedDeviceId, preferredDeviceId);
+        var selectionChanged = !SameId(selectedDeviceId, nextId);
         isReconcilingSelection = true;
         try
         {
             SynchronizeRows(visible);
-            DeviceList.SelectedItem = Rows.FirstOrDefault(row => SameId(row.Id, nextId));
+            var target = Rows.FirstOrDefault(row => SameId(row.Id, nextId));
+            if (!ReferenceEquals(DeviceList.SelectedItem, target))
+            {
+                DeviceList.SelectedItem = target;
+            }
         }
         finally
         {
             isReconcilingSelection = false;
         }
 
-        if (!SameId(selectedDeviceId, nextId))
+        if (selectionChanged)
         {
             SetSelectedDevice(nextId);
         }
 
         AssertSelectionInvariant();
 
-        // SynchronizeRows recria as linhas; sem isso, cada update de dispositivo ou
-        // telemetria jogaria a lista para o topo e faria o item selecionado sair da
-        // viewport.
-        if (DeviceList.SelectedItem is not null)
+        // As linhas sao atualizadas no lugar; rolar so quando a selecao mudou de fato
+        // (inclui a primeira exibicao), para um evento de telemetria/watcher nao
+        // arrastar a lista que o usuario esta lendo.
+        if (selectionChanged && DeviceList.SelectedItem is not null)
         {
             DeviceList.ScrollIntoView(DeviceList.SelectedItem);
         }
@@ -76,14 +82,54 @@ public sealed partial class MainPage
         suppressMediaToggleEvents = true;
         try
         {
-            Rows.Clear();
-            foreach (var device in visible)
+            var existing = new Dictionary<string, DeviceRowViewModel>(StringComparer.OrdinalIgnoreCase);
+            foreach (var row in Rows)
             {
-                var telemetry = batteryTelemetry.TryGet(device.Id, out var entry) ? entry : null;
-                Rows.Add(new DeviceRowViewModel(
+                existing[row.Id] = row;
+            }
+
+            var ordered = new DeviceRowViewModel[visible.Count];
+            for (var index = 0; index < visible.Count; index++)
+            {
+                var device = visible[index];
+                if (!existing.Remove(device.Id, out var row))
+                {
+                    row = new DeviceRowViewModel(device);
+                }
+
+                row.Update(
                     device,
-                    telemetry,
-                    SameId(media.ActiveDeviceId, device.Id)));
+                    batteryTelemetry.TryGet(device.Id, out var telemetry) ? telemetry : null,
+                    SameId(media.ActiveDeviceId, device.Id));
+                ordered[index] = row;
+            }
+
+            var retained = new HashSet<DeviceRowViewModel>(ordered);
+            for (var index = Rows.Count - 1; index >= 0; index--)
+            {
+                if (!retained.Contains(Rows[index]))
+                {
+                    Rows.RemoveAt(index);
+                }
+            }
+
+            for (var index = 0; index < ordered.Length; index++)
+            {
+                var row = ordered[index];
+                if (index < Rows.Count && ReferenceEquals(Rows[index], row))
+                {
+                    continue;
+                }
+
+                var currentIndex = Rows.IndexOf(row);
+                if (currentIndex < 0)
+                {
+                    Rows.Insert(index, row);
+                }
+                else
+                {
+                    Rows.Move(currentIndex, index);
+                }
             }
         }
         finally
@@ -93,6 +139,30 @@ public sealed partial class MainPage
 
         DeviceCountText.Text = visible.Count == 1 ? "1 dispositivo" : $"{visible.Count} dispositivos";
         EmptyState.Visibility = visible.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    // Zera o estado de capacidade do dispositivo selecionado (alvo A2DP, transporte HFP, o
+    // InfoBar do HFP e o volume remoto). Roda sempre que a consulta anterior deixa de valer:
+    // troca de seleção, mudança de conexão/endpoints e mudança de proveniência de capacidade
+    // (categoria, emparelhamento/presença, bits de mídia/chamadas ou identidade usada pela
+    // correlação de alvos), além da reconsulta manual de A2DP. Nada continua acionável
+    // enquanto a nova consulta corre - nem depois, se ela falhar.
+    private void ResetSelectedCapabilities()
+    {
+        selectedA2dpDeviceId = null;
+        selectedHfpTransportId = null;
+        MediaAudioButton.IsEnabled = false;
+        MediaAudioButton.Content = "Consultando alvo A2DP...";
+        A2dpTargetText.Text = "Alvo A2DP: aguardando consulta";
+        HfpEnableButton.IsEnabled = false;
+        HfpEnableButton.Content = "Consultando transporte HFP...";
+        HfpTransportText.Text = "Transporte HFP: aguardando consulta";
+        // O InfoBar tambem pertence ao estado da selecao: sem isso a mensagem do dispositivo
+        // anterior ("HFP disponivel para teste") continuaria visivel durante a nova consulta.
+        HfpStatusInfoBar.Severity = InfoBarSeverity.Informational;
+        HfpStatusInfoBar.Title = "HFP aguardando consulta";
+        HfpStatusInfoBar.Message = "Consultando o transporte telefônico deste dispositivo; o resultado substitui esta mensagem.";
+        RenderRemoteVolumeStatus(null);
     }
 
     private void SetSelectedDevice(string? deviceId)
@@ -111,15 +181,7 @@ public sealed partial class MainPage
         }
 
         selectedInspection = null;
-        selectedA2dpDeviceId = null;
-        selectedHfpTransportId = null;
-        MediaAudioButton.IsEnabled = false;
-        MediaAudioButton.Content = "Consultando alvo A2DP...";
-        A2dpTargetText.Text = "Alvo A2DP: aguardando consulta";
-        HfpEnableButton.IsEnabled = false;
-        HfpEnableButton.Content = "Consultando transporte HFP...";
-        HfpTransportText.Text = "Transporte HFP: aguardando consulta";
-        RenderRemoteVolumeStatus(null);
+        ResetSelectedCapabilities();
         logger.Info("App.Device.Selected", new Dictionary<string, object?>
         {
             ["deviceId"] = device.Id,
@@ -138,30 +200,6 @@ public sealed partial class MainPage
         !disposed && epoch == selectionEpoch
         && SameId(selectedDeviceId, deviceId)
         && devices.ContainsKey(deviceId);
-
-    private static bool HasSameConnectionProvenance(
-        BluetoothDeviceModel previous,
-        BluetoothDeviceModel current)
-    {
-        if (previous.IsConnected != current.IsConnected
-            || previous.Endpoints.Count != current.Endpoints.Count)
-        {
-            return false;
-        }
-        var previousPreferred = BluetoothEndpointSelection.SelectPreferredConnection(previous);
-        var currentPreferred = BluetoothEndpointSelection.SelectPreferredConnection(current);
-        if (!SameId(previousPreferred?.Id, currentPreferred?.Id)
-            || previousPreferred?.Transport != currentPreferred?.Transport)
-        {
-            return false;
-        }
-
-        return previous.Endpoints.All(previousEndpoint => current.Endpoints.Any(currentEndpoint =>
-            SameId(previousEndpoint.Id, currentEndpoint.Id)
-            && previousEndpoint.Transport == currentEndpoint.Transport
-            && previousEndpoint.IsConnected == currentEndpoint.IsConnected
-            && previousEndpoint.IsPresent == currentEndpoint.IsPresent));
-    }
 
     private static bool SameId(string? left, string? right) =>
         string.Equals(left, right, StringComparison.OrdinalIgnoreCase);

@@ -21,6 +21,19 @@ public sealed class AudioEndpointManager : IAudioEndpointService
         AudioEndpointDirection direction,
         CancellationToken cancellationToken = default)
     {
+        // Core Audio enumeration is synchronous COM work. Callers await this from the UI thread, so
+        // it runs on a worker thread; every COM object is created and disposed inside the delegate,
+        // so no apartment-affine reference can cross a thread boundary and the returned models stay
+        // plain records.
+        return Task.Run<IReadOnlyList<AudioEndpointModel>>(
+            () => EnumerateEndpoints(direction, cancellationToken),
+            cancellationToken);
+    }
+
+    private IReadOnlyList<AudioEndpointModel> EnumerateEndpoints(
+        AudioEndpointDirection direction,
+        CancellationToken cancellationToken)
+    {
         cancellationToken.ThrowIfCancellationRequested();
         var dataFlow = direction == AudioEndpointDirection.Render ? DataFlow.Render : DataFlow.Capture;
         logger.Info("Audio.Endpoints.EnumerationStarted", new Dictionary<string, object?>
@@ -50,10 +63,16 @@ public sealed class AudioEndpointManager : IAudioEndpointService
             });
         }
 
+        // Core Audio calls cannot be interrupted, so cancellation arriving during them is observed
+        // immediately afterwards - outside the swallow-all catch above, which must not turn it into a
+        // successful partial result.
+        cancellationToken.ThrowIfCancellationRequested();
+
         var endpoints = new List<AudioEndpointModel>();
         try
         {
             var nativeDevices = enumerator.EnumerateAudioEndPoints(dataFlow, DeviceState.Active);
+            cancellationToken.ThrowIfCancellationRequested();
             foreach (var nativeDevice in nativeDevices)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -81,6 +100,10 @@ public sealed class AudioEndpointManager : IAudioEndpointService
                 }
             }
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception exception)
         {
             logger.Error("Audio.Endpoints.EnumerationFailed", exception, new Dictionary<string, object?>
@@ -90,13 +113,14 @@ public sealed class AudioEndpointManager : IAudioEndpointService
             throw;
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         logger.Info("Audio.Endpoints.Enumerated", new Dictionary<string, object?>
         {
             ["direction"] = direction.ToString(),
             ["count"] = endpoints.Count,
             ["defaultFound"] = defaultId is not null,
         });
-        return Task.FromResult<IReadOnlyList<AudioEndpointModel>>(endpoints);
+        return endpoints;
     }
 
     private string? TryGetMixFormat(MMDevice device)

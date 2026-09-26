@@ -15,9 +15,15 @@ try
     }
 
     var deviceId = arguments.Get("--device-id");
+    if (string.IsNullOrWhiteSpace(deviceId) && arguments.Has("--exercise-first"))
+    {
+        deviceId = devices.Count > 0 ? devices[0].Id : null;
+        ProbeLog.Event("A2DP.Sink.FirstTargetSelected", new { deviceId });
+    }
+
     if (string.IsNullOrWhiteSpace(deviceId))
     {
-        ProbeLog.Event("A2DP.Sink.NotExercised", new { reason = "Pass --device-id using an ID returned by this selector to exercise StartAsync/OpenAsync" });
+        ProbeLog.Event("A2DP.Sink.NotExercised", new { reason = "Pass --device-id or --exercise-first using an ID returned by this selector to exercise StartAsync/OpenAsync" });
         return;
     }
 

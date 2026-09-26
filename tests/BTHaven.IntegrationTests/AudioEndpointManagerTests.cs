@@ -19,4 +19,14 @@ public sealed class AudioEndpointManagerTests
     {
         Assert.Equal(Role.Communications, AudioEndpointManager.GetDefaultRole(AudioEndpointDirection.Capture));
     }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task Cancelled_enumeration_surfaces_as_cancellation_without_touching_core_audio()
+    {
+        var manager = new AudioEndpointManager();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => manager.GetEndpointsAsync(AudioEndpointDirection.Render, new CancellationToken(canceled: true)));
+    }
 }

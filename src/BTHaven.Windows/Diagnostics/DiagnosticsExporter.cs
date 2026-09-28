@@ -13,7 +13,14 @@ namespace BTHaven.Windows.Diagnostics;
 
 public sealed class DiagnosticsExporter
 {
-    private const string SchemaVersion = "4";
+    private const string SchemaVersion = "5";
+    private const int MaxLogLines = 5000;
+    private const string ReadmeText = "BTHaven diagnostics export. Device identifiers use random, export-scoped pseudonyms shared by diagnostics and logs. The identity map is not included. Names and free-text errors are redacted; service UUIDs and diagnostic metadata are retained. Included: the live battery diagnostic snapshot (current percentage, charging state and source) and the inspection battery observations. Not included: device aliases, favorites, pins and search queries; the opt-in battery history, battery alert state and the in-session timeline; audio buffers and audio stream metrics; phone numbers and caller IDs. Local JSONL logs still contain raw device identities and must not be shared directly. This archive is written to the local diagnostics folder and BTHaven has no automated upload path. manifest.json lists the archive contents, its privacy rules and how complete each section is.\r\n";
+    private static readonly JsonSerializerOptions ManifestJsonOptions = new()
+    {
+        WriteIndented = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    };
     private readonly IBluetoothDeviceService deviceService;
     private readonly IAudioEndpointService endpointService;
     private readonly IWindowsDiagnosticLogger logger;
@@ -53,10 +60,13 @@ public sealed class DiagnosticsExporter
         var devices = await TryGetDevicesAsync(errors, cancellationToken).ConfigureAwait(false);
         var renderEndpoints = await TryGetEndpointsAsync(AudioEndpointDirection.Render, errors, cancellationToken).ConfigureAwait(false);
         var captureEndpoints = await TryGetEndpointsAsync(AudioEndpointDirection.Capture, errors, cancellationToken).ConfigureAwait(false);
-        var adapter = await TryGetAdapterAsync(errors, cancellationToken).ConfigureAwait(false);
-        var hfp = await TryGetHfpAsync(errors, cancellationToken).ConfigureAwait(false);
+        var (adapter, adapterStatus) = await TryGetAdapterAsync(errors, cancellationToken).ConfigureAwait(false);
+        var (hfp, hfpStatus) = await TryGetHfpAsync(errors, cancellationToken).ConfigureAwait(false);
         var inspections = await TryGetInspectionsAsync(devices, errors, pseudonyms, cancellationToken).ConfigureAwait(false);
-        var recentLogs = logger.ReadRecent(maxLines: 5000)
+        // Le uma linha a mais que o limite para saber exatamente se a janela exportada cortou o
+        // historico; sem isso exatamente 5.000 linhas seriam reportadas como truncadas.
+        var (logWindow, logsTruncated) = SelectLogWindow(logger.ReadRecent(maxLines: MaxLogLines + 1), MaxLogLines);
+        var recentLogs = logWindow
             .Select(line => TraceDiagnosticLogger.RedactJsonLine(line, pseudonyms.Redact))
             .ToArray();
 
@@ -79,8 +89,15 @@ public sealed class DiagnosticsExporter
                 identifiers = "export-scoped-random-pseudonyms",
                 names = "redacted",
                 phoneNumbers = "not-collected",
-                audio = "not-collected",
-                telemetry = "not-collected",
+                // A lista de endpoints ativos faz parte do export; conteudo/buffers de audio nao.
+                audioContent = "not-collected",
+                audioEndpointInventory = "included",
+                // O snapshot de diagnostico da bateria (valor atual, carga e origem) e as
+                // observacoes da inspecao fazem parte do export; o historico opt-in, o estado dos
+                // alertas e a linha do tempo da sessao ficam de fora.
+                batteryDiagnostics = "included",
+                batteryHistory = "not-collected",
+                telemetry = "no-automated-upload-path",
             },
         };
 
@@ -89,13 +106,17 @@ public sealed class DiagnosticsExporter
             WriteIndented = true,
             DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         });
+        var logs = string.Join(Environment.NewLine, recentLogs)
+            + (recentLogs.Length == 0 ? string.Empty : Environment.NewLine);
+        var manifest = BuildManifest(json, logs, devices.Count, inspections.Count, renderEndpoints.Count, captureEndpoints.Count, recentLogs.Length, logsTruncated, adapterStatus, hfpStatus, errors);
         Directory.CreateDirectory(outputDirectory);
         using var stream = OpenUniqueArchiveFile(outputDirectory, out var path);
         using (var archive = new System.IO.Compression.ZipArchive(stream, System.IO.Compression.ZipArchiveMode.Create))
         {
             WriteEntry(archive, "diagnostics.json", json);
-            WriteEntry(archive, "logs.jsonl", string.Join(Environment.NewLine, recentLogs) + (recentLogs.Length == 0 ? string.Empty : Environment.NewLine));
-            WriteEntry(archive, "README.txt", "BTHaven diagnostics export. Device identifiers use random, export-scoped pseudonyms shared by diagnostics and logs. The identity map is not included. Names and free-text errors are redacted; service UUIDs and diagnostic metadata are retained. Local JSONL logs still contain raw device identities and must not be shared directly. Audio buffers, phone numbers, caller IDs, and telemetry are not included.\r\n");
+            WriteEntry(archive, "logs.jsonl", logs);
+            WriteEntry(archive, "README.txt", ReadmeText);
+            WriteEntry(archive, "manifest.json", manifest);
         }
 
         logger.Info("Diagnostics.ExportCompleted", new Dictionary<string, object?>
@@ -177,20 +198,28 @@ public sealed class DiagnosticsExporter
         return snapshots;
     }
 
-    private static async Task<object> TryGetAdapterAsync(List<object> errors, CancellationToken cancellationToken)
+    /// <summary>
+    /// Shape of the adapter section. A failed query reports nulls (unknown), never a negative
+    /// observation; only a successful query may report false.
+    /// </summary>
+    internal static object AdapterObservation(bool? available, bool? classicSupported, bool? lowEnergySupported, bool observed) =>
+        new
+        {
+            available,
+            classicSupported,
+            lowEnergySupported,
+            status = observed ? "observed" : "failed",
+        };
+
+    private static async Task<(object Observation, string Status)> TryGetAdapterAsync(List<object> errors, CancellationToken cancellationToken)
     {
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
             var adapter = await BluetoothAdapter.GetDefaultAsync();
             return adapter is null
-                ? new { available = false }
-                : new
-                {
-                    available = true,
-                    classicSupported = adapter.IsClassicSupported,
-                    lowEnergySupported = adapter.IsLowEnergySupported,
-                };
+                ? (AdapterObservation(available: false, classicSupported: null, lowEnergySupported: null, observed: true), "observed")
+                : (AdapterObservation(available: true, adapter.IsClassicSupported, adapter.IsLowEnergySupported, observed: true), "observed");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -199,26 +228,42 @@ public sealed class DiagnosticsExporter
         catch (Exception exception)
         {
             AddError(errors, "bluetooth-adapter", exception);
-            return new { available = false };
+            return (AdapterObservation(null, null, null, observed: false), "failed");
         }
     }
 
-    private static async Task<object> TryGetHfpAsync(List<object> errors, CancellationToken cancellationToken)
+    /// <summary>
+    /// Shape of the HFP section. A failed discovery reports nulls (unknown) instead of asserting
+    /// that the type is absent and no transport exists.
+    /// </summary>
+    internal static object HfpObservation(bool? typePresent, bool? contractPresent, int? transportDeviceCount, bool observed) =>
+        new
+        {
+            typePresent,
+            callsPhoneContractV5Present = contractPresent,
+            transportDeviceCount,
+            transportOperations = "not-invoked",
+            status = observed ? "observed" : "failed",
+        };
+
+    private static async Task<(object Observation, string Status)> TryGetHfpAsync(List<object> errors, CancellationToken cancellationToken)
     {
+        bool? typePresent = null;
+        bool? contractPresent = null;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var typePresent = ApiInformation.IsTypePresent("Windows.ApplicationModel.Calls.PhoneLineTransportDevice");
-            var contractPresent = ApiInformation.IsApiContractPresent("Windows.ApplicationModel.Calls.CallsPhoneContract", 5);
+            typePresent = ApiInformation.IsTypePresent("Windows.ApplicationModel.Calls.PhoneLineTransportDevice");
+            contractPresent = ApiInformation.IsApiContractPresent("Windows.ApplicationModel.Calls.CallsPhoneContract", 5);
+            if (typePresent == false)
+            {
+                // Tipo ausente: nao ha enumeracao a fazer e a contagem fica desconhecida (nao zero).
+                return (HfpObservation(typePresent: false, contractPresent, transportDeviceCount: null, observed: true), "observed");
+            }
+
             var selector = PhoneLineTransportDevice.GetDeviceSelector();
             var devices = await DeviceInformation.FindAllAsync(selector);
-            return new
-            {
-                typePresent,
-                callsPhoneContractV5Present = contractPresent,
-                transportDeviceCount = devices.Count,
-                transportOperations = "not-invoked",
-            };
+            return (HfpObservation(typePresent, contractPresent, devices.Count, observed: true), "observed");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -227,7 +272,9 @@ public sealed class DiagnosticsExporter
         catch (Exception exception)
         {
             AddError(errors, "hfp-discovery", exception);
-            return new { typePresent = false, callsPhoneContractV5Present = false, transportDeviceCount = 0, transportOperations = "not-invoked" };
+            // Observacoes parciais ja obtidas (tipo/contrato) sao preservadas; o que nao foi
+            // observado fica desconhecido em vez de virar ausencia.
+            return (HfpObservation(typePresent, contractPresent, transportDeviceCount: null, observed: false), "failed");
         }
     }
 
@@ -426,6 +473,30 @@ public sealed class DiagnosticsExporter
         };
     }
 
+    /// <summary>
+    /// Picks the newest <paramref name="maxLines"/> lines and reports whether the source had more,
+    /// so the archive never claims truncation at exactly the limit.
+    /// </summary>
+    internal static (IReadOnlyList<string> Lines, bool Truncated) SelectLogWindow(IReadOnlyList<string> lines, int maxLines)
+    {
+        ArgumentNullException.ThrowIfNull(lines);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxLines, 1);
+
+        var truncated = lines.Count > maxLines;
+        if (!truncated)
+        {
+            return (lines, false);
+        }
+
+        var window = new string[maxLines];
+        for (var index = 0; index < maxLines; index++)
+        {
+            window[index] = lines[lines.Count - maxLines + index];
+        }
+
+        return (window, true);
+    }
+
     private static void AddError(List<object> errors, string operation, Exception exception)
     {
         errors.Add(new
@@ -434,6 +505,105 @@ public sealed class DiagnosticsExporter
             exceptionType = exception.GetType().FullName,
             hResult = $"0x{exception.HResult:X8}",
         });
+    }
+
+    // The manifest describes the archive instead of the machine: entry list, privacy rules and how
+    // complete each section is. It carries counts and sanitized error descriptors only - no raw
+    // identifier, name, address, alias, query or secret ever reaches it.
+    private static string BuildManifest(
+        string diagnosticsJson,
+        string logs,
+        int deviceCount,
+        int inspectionCount,
+        int renderEndpointCount,
+        int captureEndpointCount,
+        int logLineCount,
+        bool logsTruncated,
+        string adapterStatus,
+        string hfpStatus,
+        List<object> errors)
+    {
+        var manifest = new
+        {
+            schemaVersion = SchemaVersion,
+            generatedAtUtc = DateTimeOffset.UtcNow,
+            application = "BTHaven",
+            contents = new object[]
+            {
+                new
+                {
+                    name = "diagnostics.json",
+                    description = "Redacted device, inspection, endpoint, adapter and HFP observations; identities are export-scoped pseudonyms.",
+                    bytes = Encoding.UTF8.GetByteCount(diagnosticsJson),
+                },
+                new
+                {
+                    name = "logs.jsonl",
+                    description = "Recent diagnostic log lines, redacted with the same export-scoped pseudonyms as diagnostics.json.",
+                    lines = logLineCount,
+                    bytes = Encoding.UTF8.GetByteCount(logs),
+                },
+                new
+                {
+                    name = "README.txt",
+                    description = "Human-readable privacy notice.",
+                    bytes = Encoding.UTF8.GetByteCount(ReadmeText),
+                },
+                new
+                {
+                    name = "manifest.json",
+                    description = "This file: archive contents, privacy rules and completeness.",
+                },
+            },
+            privacy = new
+            {
+                identifiers = "export-scoped-random-pseudonyms",
+                identityMapIncluded = false,
+                names = "redacted",
+                addresses = "redacted",
+                freeTextErrors = "redacted",
+                serviceUuids = "retained",
+                batteryDiagnostics = "included: the live battery snapshot (current percentage, charging state and source) and the inspection battery observations",
+                audioEndpoints = "included: the active render and capture endpoint inventory (endpoint ids and names pseudonymized/redacted)",
+                excluded = new[]
+                {
+                    "raw device identifiers, addresses, container ids and names",
+                    "device aliases, favorites, pins and search queries",
+                    "opt-in battery history, battery alert state and the in-session timeline",
+                    "audio buffers and audio stream metrics",
+                    "phone numbers and caller IDs",
+                },
+                upload = "none: the archive is written to the local diagnostics folder and BTHaven has no automated upload path",
+                localLogs = "raw local JSONL logs keep raw identities; only the redacted lines listed above are inside this archive",
+            },
+            completeness = new
+            {
+                deviceCount,
+                inspectionCount,
+                renderEndpointCount,
+                captureEndpointCount,
+                logLineCount,
+                logLineLimit = MaxLogLines,
+                logsTruncated,
+                // "failed" e distinguivel de um inventario observado e vazio.
+                adapterStatus,
+                hfpStatus,
+                errorCount = errors.Count,
+                errors = errors.ToArray(),
+                sections = new[] { "adapter", "devices", "inspections", "audioEndpoints", "hfp", "errors", "privacy" },
+                notes = new[]
+                {
+                    "A failed observation stays represented: unknown fields stay null (never zeros or negative facts), a partially successful observation keeps what it did observe, and the sanitized errors list plus adapterStatus/hfpStatus identify what failed.",
+                    "The counts are included-record counts - what this archive contains - not observation counts: a failed device or audio read leaves its collection empty, so consult the errors list (and adapterStatus/hfpStatus for those two sections) instead of reading zero as an observed empty inventory; a successful empty list simply has no error entry.",
+                    "A partial inspection keeps the snapshots that succeeded and reports each failed inspection separately in the errors list.",
+                    "HFP transport operations are never invoked by the export.",
+                    "The live battery diagnostic snapshot is included; the opt-in battery history, alert state and session timeline are not.",
+                    "The archive is a redacted subset: local logs and the local device list remain the raw sources.",
+                },
+            },
+        };
+
+        return JsonSerializer.Serialize(manifest, ManifestJsonOptions);
     }
 
     private static FileStream OpenUniqueArchiveFile(string directory, out string path)

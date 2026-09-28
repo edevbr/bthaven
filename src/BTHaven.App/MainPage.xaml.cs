@@ -3,6 +3,7 @@ using BTHaven.Core.Audio;
 using BTHaven.Core.Calls;
 using BTHaven.Core.Battery;
 using BTHaven.Core.Devices;
+using BTHaven.Core.Diagnostics;
 using BTHaven.Windows.Audio;
 using BTHaven.Windows.Battery;
 using BTHaven.Windows.Bluetooth;
@@ -11,6 +12,7 @@ using BTHaven.Windows.Telephony;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Windows.ApplicationModel.DataTransfer;
 
 namespace BTHaven_App;
 
@@ -37,10 +39,12 @@ public sealed partial class MainPage : Page
     private ContentDialog? activeDialog;
     private string? selectedDeviceId;
     private string? selectedA2dpDeviceId;
+    // Quantos alvos A2DP a ultima descoberta casou (-1 = nao consultado): permite recompor a
+    // mensagem que embute o nome exibido sem repetir a consulta.
+    private int a2dpMatchCount = -1;
     private string? selectedHfpTransportId;
     private BluetoothDeviceInspectionSnapshot? selectedInspection;
     private RemoteVolumeStatus? remoteVolumeStatus;
-    private bool suppressMediaToggleEvents;
     private bool loaded;
     private bool ready;
     private bool isCompactLayout;
@@ -52,9 +56,12 @@ public sealed partial class MainPage : Page
     {
         InitializeComponent();
         DetailSelectorBar.SelectedItem = SummarySelectorItem;
-        preferredDeviceId = LoadPreferredDeviceId();
+        preferredDeviceId = AppSettings.ReadPreferredDeviceId();
 
         logger = TraceDiagnosticLogger.Instance;
+        setupHealth = new SetupHealthObserver(logger);
+        devicePreferences = AppSettings.ReadDevicePreferences();
+        batteryHistoryEnabled = AppSettings.ReadBatteryHistoryEnabled();
         deviceManager = new BluetoothDeviceManager(logger);
         batteryService = new WindowsBatteryService(logger);
         batteryTelemetry = new BatteryTelemetryCoordinator(batteryService);
@@ -185,6 +192,9 @@ public sealed partial class MainPage : Page
                 selectionEpoch++;
                 selectedInspection = null;
                 ResetSelectedCapabilities();
+                // A proveniencia de capacidade mudou: o resultado explicito do HFP nao descreve
+                // mais o dispositivo atual.
+                ClearHfpOutcome();
             }
             isRefreshingDeviceInventory = true;
             try
@@ -209,25 +219,59 @@ public sealed partial class MainPage : Page
                 }
             }
 
-            var renderEndpoints = await endpointManager.GetEndpointsAsync(AudioEndpointDirection.Render, lifetime.Token);
-            OutputEndpointComboBox.ItemsSource = renderEndpoints;
-            var defaultEndpoint = renderEndpoints.FirstOrDefault(endpoint => endpoint.IsDefault);
-            // O ComboBox e a unica fonte do endpoint escolhido; sem padrao ele fica vazio,
-            // entao o log nao pode citar um endpoint que nao esta mais selecionado.
-            OutputEndpointComboBox.SelectedItem = defaultEndpoint;
+            // Cada direcao e enumerada por si: uma falha de render nao pode manter a lista, a
+            // selecao e o padrao anteriores (a acao de midia sugeriria a saida errada) nem
+            // esconder a contagem real de capture.
+            AudioEndpointModel? defaultRenderEndpoint = null;
+            var (renderEndpointList, renderFailure) = await TryGetEndpointsAsync(AudioEndpointDirection.Render);
+            renderEndpointFailure = renderFailure;
+            if (renderFailure is null)
+            {
+                OutputEndpointComboBox.ItemsSource = renderEndpointList;
+                defaultRenderEndpoint = renderEndpointList.FirstOrDefault(endpoint => endpoint.IsDefault);
+                // O ComboBox e a unica fonte do endpoint escolhido; sem padrao ele fica vazio,
+                // entao o log nao pode citar um endpoint que nao esta mais selecionado.
+                OutputEndpointComboBox.SelectedItem = defaultRenderEndpoint;
+                renderEndpoints = renderEndpointList;
+            }
+            else
+            {
+                // A direcao que falhou nao conserva cache nem selecao.
+                OutputEndpointComboBox.ItemsSource = null;
+                OutputEndpointComboBox.SelectedItem = null;
+                renderEndpoints = [];
+            }
+
+            var (captureEndpointList, captureFailure) = await TryGetEndpointsAsync(AudioEndpointDirection.Capture);
+            captureEndpointFailure = captureFailure;
+            captureEndpoints = captureFailure is null ? captureEndpointList : [];
+
+            UpdateDefaultRenderEndpointText(defaultRenderEndpoint);
+            batteryHistory.Prune(DateTimeOffset.UtcNow);
+            batteryAlerts.Prune(devices.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase));
+            PruneTimelineReadings(devices.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase));
+            RefreshTimelineSurface();
+            RefreshBatteryHistorySurface();
 
             var connectedCount = currentDevices.Count(device => device.IsConnected);
             var pairedCount = currentDevices.Count(device => device.IsPaired);
             var adapterState = currentDevices.Count == 0
                 ? "Nenhum dispositivo emparelhado foi retornado pelo Windows."
                 : $"{currentDevices.Count} dispositivo(s) observado(s).";
-            StatusInfoBar.Message = $"{adapterState} Conectados: {connectedCount}; emparelhados: {pairedCount}. As alterações serão atualizadas em tempo real.";
+            var audioFailure = renderEndpointFailure ?? captureEndpointFailure;
+            StatusInfoBar.Severity = audioFailure is null ? InfoBarSeverity.Informational : InfoBarSeverity.Warning;
+            StatusInfoBar.Message = audioFailure is null
+                ? $"{adapterState} Conectados: {connectedCount}; emparelhados: {pairedCount}. As alterações serão atualizadas em tempo real."
+                : $"{adapterState} Uma direção de endpoints de áudio não pôde ser enumerada; o relatório de setup mostra qual.";
             logger.Info("App.Refresh.Completed", new Dictionary<string, object?>
             {
                 ["total"] = currentDevices.Count,
                 ["connected"] = connectedCount,
                 ["paired"] = pairedCount,
                 ["renderEndpoints"] = renderEndpoints.Count,
+                ["captureEndpoints"] = captureEndpoints.Count,
+                ["renderEndpointFailure"] = renderEndpointFailure,
+                ["captureEndpointFailure"] = captureEndpointFailure,
             });
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
@@ -248,43 +292,67 @@ public sealed partial class MainPage : Page
 
     private async Task ConsumeDeviceChangesAsync(CancellationToken cancellationToken)
     {
-        try
+        await new DeviceChangeWatchSupervisor(
+            subscribe: token => deviceManager.WatchAsync(token),
+            onChange: OnDeviceChange,
+            onFailure: OnDeviceWatchFailure).RunAsync(cancellationToken);
+        logger.Info(cancellationToken.IsCancellationRequested
+            ? "App.DeviceWatch.Cancelled"
+            : "App.DeviceWatch.Completed");
+    }
+
+    private void OnDeviceChange(BluetoothDeviceChange change)
+    {
+        logger.Debug("App.DeviceWatch.ChangeReceived", new Dictionary<string, object?>
         {
-            await foreach (var change in deviceManager.WatchAsync(cancellationToken).ConfigureAwait(false))
+            ["kind"] = change.Kind.ToString(),
+            ["deviceId"] = change.DeviceId,
+            ["hasDevice"] = change.Device is not null,
+        });
+        if (!DispatcherQueue.TryEnqueue(() => ApplyDeviceChange(change)))
+        {
+            logger.Warning("App.DeviceChange.NotApplied", new Dictionary<string, object?>
             {
-                logger.Debug("App.DeviceWatch.ChangeReceived", new Dictionary<string, object?>
-                {
-                    ["kind"] = change.Kind.ToString(),
-                    ["deviceId"] = change.DeviceId,
-                    ["hasDevice"] = change.Device is not null,
-                });
-                if (!DispatcherQueue.TryEnqueue(() => ApplyDeviceChange(change)))
-                {
-                    logger.Warning("App.DeviceChange.NotApplied", new Dictionary<string, object?>
-                    {
-                        ["deviceId"] = change.DeviceId,
-                        ["reason"] = "DispatcherQueue was unavailable",
-                    });
-                }
-            }
+                ["deviceId"] = change.DeviceId,
+                ["reason"] = "DispatcherQueue was unavailable",
+            });
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+    }
+
+    // Roda na thread do watcher: o supervisor sobrevive a falha, entao aqui so ficam o registro e
+    // o pedido de reconciliacao. O snapshot completo e necessario porque o que o watcher nao
+    // publicou enquanto estava fora do ar (principalmente remocoes) nunca chega como evento.
+    private void OnDeviceWatchFailure(Exception exception, int attempt)
+    {
+        logger.Error("App.DeviceWatch.Failed", exception, new Dictionary<string, object?>
         {
-            logger.Info("App.DeviceWatch.Cancelled");
-        }
-        catch (Exception exception)
+            ["attempt"] = attempt,
+        });
+        if (DispatcherQueue.TryEnqueue(() => _ = RunOperationAsync(() => RecoverDeviceWatchAsync(exception))))
         {
-            logger.Error("App.DeviceWatch.Failed", exception);
-            if (DispatcherQueue is not null)
-            {
-                DispatcherQueue.TryEnqueue(() =>
-                {
-                    if (disposed) return;
-                    StatusInfoBar.Severity = InfoBarSeverity.Error;
-                    StatusInfoBar.Message = $"O watcher de dispositivos foi interrompido: {exception.Message}";
-                });
-            }
+            return;
         }
+
+        logger.Warning("App.DeviceWatch.RecoveryNotApplied");
+    }
+
+    // Roda no dispatcher: relê o inventario inteiro e so depois anuncia a reatentativa, para a
+    // mensagem nao ser substituida pelo texto do refresh.
+    private async Task RecoverDeviceWatchAsync(Exception exception)
+    {
+        if (disposed)
+        {
+            return;
+        }
+
+        await RefreshAsync();
+        if (disposed)
+        {
+            return;
+        }
+
+        StatusInfoBar.Severity = InfoBarSeverity.Warning;
+        StatusInfoBar.Message = $"O watcher de dispositivos foi interrompido ({exception.Message}); a lista foi relida e a leitura ao vivo será religada.";
     }
 
     private void ApplyDeviceChange(BluetoothDeviceChange change)
@@ -302,6 +370,7 @@ public sealed partial class MainPage : Page
 
         var selectedDeviceUpdated = false;
         var selectedCapabilityChanged = false;
+        var connectionChanged = false;
         var refreshChangedDeviceTelemetry = false;
         var replaceInFlightTelemetry = false;
         if (change.Kind == BluetoothDeviceChangeKind.Removed)
@@ -336,6 +405,10 @@ public sealed partial class MainPage : Page
                 && !DeviceCapabilityProvenance.IsSame(previousDevice, change.Device);
             replaceInFlightTelemetry = connectionProvenanceChanged;
             refreshChangedDeviceTelemetry = previousDevice is null || connectionProvenanceChanged;
+            connectionChanged = previousDevice is null
+                || previousDevice.IsConnected != change.Device.IsConnected
+                || previousDevice.IsPresent != change.Device.IsPresent
+                || previousDevice.IsPaired != change.Device.IsPaired;
             selectedDeviceUpdated = SameId(selectedDeviceId, change.DeviceId);
             selectedCapabilityChanged = selectedDeviceUpdated && capabilityProvenanceChanged;
             if (connectionProvenanceChanged)
@@ -347,6 +420,9 @@ public sealed partial class MainPage : Page
                 selectionEpoch++;
                 selectedInspection = null;
                 ResetSelectedCapabilities();
+                // A proveniencia de capacidade mudou: o resultado explicito do HFP nao descreve
+                // mais o dispositivo atual.
+                ClearHfpOutcome();
             }
 
             if (selectedDeviceUpdated)
@@ -370,6 +446,13 @@ public sealed partial class MainPage : Page
                     HfpTransportText.Text = "Transporte HFP: não aplicável a esta categoria";
                 }
             }
+        }
+
+        // A linha do tempo registra a transicao observada: Added/Removed sempre, Updated so
+        // quando o estado de conexao/presenca/emparelhamento mudou (RSSI nao e transicao).
+        if (change.Kind != BluetoothDeviceChangeKind.Updated || connectionChanged)
+        {
+            RecordTimeline(SessionTimelineKind.Device, change.DeviceId, DescribeDeviceChange(change));
         }
 
         RefreshRows();
@@ -401,6 +484,7 @@ public sealed partial class MainPage : Page
             {
                 if (!disposed && media.ApplyState(state, targetId, devices))
                 {
+                    RecordTimeline(SessionTimelineKind.MediaAudio, media.ActiveDeviceId ?? selectedDeviceId, $"Sink A2DP: {state}");
                     RefreshRows();
                 }
             }))
@@ -425,7 +509,7 @@ public sealed partial class MainPage : Page
         }
 
         preferredDeviceId = device.Id;
-        SavePreferredDeviceId(device.Id);
+        AppSettings.WritePreferredDeviceId(device.Id);
         SetSelectedDevice(device.Id);
         ShowCompactDeviceDetails(moveFocus: true);
     }
@@ -436,6 +520,9 @@ public sealed partial class MainPage : Page
 
     private async Task RefreshSelectedDeviceCapabilitiesCoreAsync(string deviceId, long epoch)
     {
+        // A etapa fica fora do try: o catch precisa saber qual superficie falhou para preservar o
+        // que ja foi confirmado antes dela.
+        var stage = CapabilityStage.A2dp;
         try
         {
             if (!IsCurrentSelection(deviceId, epoch)
@@ -463,18 +550,17 @@ public sealed partial class MainPage : Page
                 media.ObserveTarget(matchingTargets[0].Id, device.Id);
             }
             selectedA2dpDeviceId = matchingTargets.Length == 1 ? matchingTargets[0].Id : null;
-            A2dpTargetText.Text = matchingTargets.Length switch
-            {
-                1 => $"Alvo A2DP confirmado: {matchingTargets[0].Name}",
-                > 1 => $"Alvos A2DP ambíguos: {matchingTargets.Length}; conexão não iniciada.",
-                _ => $"Alvo A2DP não exposto para {device.Name}.",
-            };
+            NoteA2dpDiscovery(audioTargets.Count);
+            ArmPersistedReconnect(device, selectedA2dpDeviceId);
+            a2dpMatchCount = matchingTargets.Length;
+            RenderA2dpTargetText(device);
             RenderMediaAudioButtonState(device, allowRediscovery: false);
 
             IReadOnlyList<PhoneLineTransportModel> hfpTargets = [];
             var matchingHfpTargets = Array.Empty<PhoneLineTransportModel>();
             if (device.Category == BluetoothDeviceCategory.Smartphone)
             {
+                stage = CapabilityStage.Hfp;
                 hfpTargets = await hfpService.GetAvailableDevicesAsync(lifetime.Token);
                 if (!IsCurrentSelection(deviceId, epoch)
                     || !devices.TryGetValue(deviceId, out device))
@@ -485,6 +571,9 @@ public sealed partial class MainPage : Page
 
             if (device.Category == BluetoothDeviceCategory.Smartphone)
             {
+                // Uma enumeracao HFP bem-sucedida limpa a falha anterior: o relatorio nao pode
+                // manter uma falha antiga como se fosse o estado atual.
+                hfpEnumerationFailure = null;
                 matchingHfpTargets = BluetoothDeviceCorrelation.FindMatches(device, hfpTargets);
                 selectedHfpTransportId = matchingHfpTargets.Length == 1 ? matchingHfpTargets[0].Id : null;
                 HfpEnableButton.IsEnabled = true;
@@ -509,6 +598,8 @@ public sealed partial class MainPage : Page
             }
             else
             {
+                // HFP nao se aplica a esta categoria: nao ha falha a carregar do dispositivo anterior.
+                hfpEnumerationFailure = null;
                 selectedHfpTransportId = null;
                 HfpEnableButton.IsEnabled = false;
                 HfpEnableButton.Content = "HFP disponível apenas para smartphones";
@@ -522,6 +613,7 @@ public sealed partial class MainPage : Page
             {
                 return;
             }
+            stage = CapabilityStage.RemoteVolume;
             var remoteVolume = await remoteVolumeService.GetStatusAsync(device, lifetime.Token);
             if (!IsCurrentSelection(deviceId, epoch))
             {
@@ -533,6 +625,8 @@ public sealed partial class MainPage : Page
                 ["deviceId"] = deviceId,
                 ["a2dpCandidates"] = audioTargets.Count,
                 ["a2dpMatches"] = matchingTargets.Length,
+                // Nome bruto do alvo apenas no log local: a UI usa o nome exibido do dispositivo.
+                ["a2dpTargetName"] = matchingTargets.Length == 1 ? matchingTargets[0].Name : null,
                 ["hfpCandidates"] = hfpTargets.Count,
                 ["hfpMatches"] = matchingHfpTargets.Length,
             });
@@ -553,37 +647,86 @@ public sealed partial class MainPage : Page
                 return;
             }
 
-            // Uma consulta que falhou nao pode deixar os botoes presos em "Consultando..." nem
-            // manter alvos anteriores: as duas identidades sao descartadas e cada acao volta a
-            // ser uma reconsulta explicita. O try cobre A2DP, HFP e volume remoto no mesmo
-            // pipeline, entao nenhuma superficie afirma qual etapa falhou - so que as
-            // capacidades nao foram atualizadas.
-            selectedA2dpDeviceId = null;
-            selectedHfpTransportId = null;
-            A2dpTargetText.Text = "Falha ao atualizar capacidades; consulte Logs.";
-            RenderMediaAudioButtonState(device, allowRediscovery: true);
-
+            // A falha e tratada por etapa: o que ja foi confirmado antes dela continua valendo e
+            // so a superficie da etapa que falhou volta a ser uma reconsulta explicita. Uma falha
+            // de HFP ou de volume remoto nao pode desabilitar um alvo A2DP ja confirmado.
             var hfpApplicable = device?.Category == BluetoothDeviceCategory.Smartphone;
-            HfpTransportText.Text = "Falha ao atualizar capacidades; consulte Logs.";
-            HfpEnableButton.Content = hfpApplicable
-                ? "Reconsultar transporte HFP"
-                : "HFP disponível apenas para smartphones";
-            HfpEnableButton.IsEnabled = hfpApplicable && !disposed;
-            // A falha precisa substituir a mensagem da consulta: "HFP disponivel para teste"
-            // nao pode sobreviver a uma consulta que nao confirmou nada.
-            HfpStatusInfoBar.Severity = hfpApplicable ? InfoBarSeverity.Warning : InfoBarSeverity.Informational;
-            HfpStatusInfoBar.Title = hfpApplicable
-                ? "Falha ao atualizar capacidades"
-                : "HFP não aplicável";
-            HfpStatusInfoBar.Message = hfpApplicable
-                ? "Não foi possível atualizar as capacidades deste dispositivo; repita a consulta ou consulte Logs."
-                : "A ativação HFP só é suportada para dispositivos classificados como smartphone.";
+            remoteVolumeStatus = null;
+            RemoteVolumeSlider.IsEnabled = false;
+            RemoteVolumeButton.IsEnabled = false;
+            switch (stage)
+            {
+                case CapabilityStage.A2dp:
+                    NoteA2dpFailure(exception);
+                    selectedA2dpDeviceId = null;
+                    a2dpMatchCount = -1;
+                    RenderA2dpTargetText(device);
+                    RenderMediaAudioButtonState(device, allowRediscovery: true);
+                    // O pipeline parou antes do HFP e do volume remoto: nenhum dos dois foi avaliado.
+                    selectedHfpTransportId = null;
+                    HfpTransportText.Text = "Transporte HFP: não avaliado nesta consulta";
+                    HfpEnableButton.Content = hfpApplicable
+                        ? "Reconsultar transporte HFP"
+                        : "HFP disponível apenas para smartphones";
+                    HfpEnableButton.IsEnabled = hfpApplicable && !disposed;
+                    HfpStatusInfoBar.Severity = InfoBarSeverity.Informational;
+                    HfpStatusInfoBar.Title = hfpApplicable ? "HFP não avaliado" : "HFP não aplicável";
+                    HfpStatusInfoBar.Message = hfpApplicable
+                        ? "A consulta de alvos A2DP falhou antes da etapa HFP; repita a consulta para avaliar o transporte."
+                        : "A ativação HFP só é suportada para dispositivos classificados como smartphone.";
+                    RemoteVolumeInfoBar.Severity = InfoBarSeverity.Informational;
+                    RemoteVolumeInfoBar.Title = "Volume remoto não avaliado";
+                    RemoteVolumeInfoBar.Message = "A consulta falhou antes da etapa de volume remoto; repita a consulta.";
+                    RemoteVolumeStatusText.Text = "Volume remoto: não avaliado nesta consulta";
+                    break;
 
-            RemoteVolumeInfoBar.Severity = InfoBarSeverity.Error;
-            RemoteVolumeInfoBar.Title = "Falha ao atualizar capacidades";
-            RemoteVolumeInfoBar.Message = "Não foi possível atualizar as capacidades deste dispositivo; use Reconsultar alvo A2DP para repetir a consulta ou consulte Logs.";
-            RemoteVolumeStatusText.Text = "Volume remoto: não confirmado; consulte Logs.";
+                case CapabilityStage.Hfp:
+                    NoteHfpFailure(exception);
+                    // O alvo A2DP confirmado antes da falha continua valido e acionavel.
+                    selectedHfpTransportId = null;
+                    HfpTransportText.Text = "Falha na consulta do transporte HFP; consulte Logs.";
+                    HfpEnableButton.Content = hfpApplicable
+                        ? "Reconsultar transporte HFP"
+                        : "HFP disponível apenas para smartphones";
+                    HfpEnableButton.IsEnabled = hfpApplicable && !disposed;
+                    HfpStatusInfoBar.Severity = hfpApplicable ? InfoBarSeverity.Warning : InfoBarSeverity.Informational;
+                    HfpStatusInfoBar.Title = hfpApplicable ? "Falha ao consultar o HFP" : "HFP não aplicável";
+                    HfpStatusInfoBar.Message = hfpApplicable
+                        ? "O alvo A2DP confirmado continua válido; o transporte HFP não foi atualizado."
+                        : "A ativação HFP só é suportada para dispositivos classificados como smartphone.";
+                    RemoteVolumeInfoBar.Severity = InfoBarSeverity.Informational;
+                    RemoteVolumeInfoBar.Title = "Volume remoto não avaliado";
+                    RemoteVolumeInfoBar.Message = "A consulta falhou antes da etapa de volume remoto; repita a consulta.";
+                    RemoteVolumeStatusText.Text = "Volume remoto: não avaliado nesta consulta";
+                    break;
+
+                default:
+                    // Volume remoto: A2DP e HFP ja foram confirmados nesta consulta e nao mudam.
+                    RemoteVolumeInfoBar.Severity = InfoBarSeverity.Error;
+                    RemoteVolumeInfoBar.Title = "Falha no volume remoto";
+                    RemoteVolumeInfoBar.Message = "Não foi possível consultar o volume remoto deste dispositivo; consulte Logs.";
+                    RemoteVolumeStatusText.Text = "Volume remoto: não confirmado; consulte Logs.";
+                    break;
+            }
         }
+    }
+
+    /// <summary>
+    /// Compõe a linha do alvo A2DP a partir do estado cacheado, para o texto que embute o nome
+    /// exibido poder acompanhar um apelido novo sem repetir a descoberta.
+    /// </summary>
+    private void RenderA2dpTargetText(BluetoothDeviceModel? device)
+    {
+        var displayName = device is null ? null : PreferenceFor(device.Id).DisplayName(device.Name);
+        A2dpTargetText.Text = a2dpFailure is not null
+            ? "Falha na consulta de alvos A2DP; consulte Logs."
+            : a2dpMatchCount switch
+            {
+                1 => $"Alvo A2DP confirmado para {displayName}.",
+                > 1 => $"Alvos A2DP ambíguos: {a2dpMatchCount}; conexão não iniciada.",
+                0 => $"Alvo A2DP não exposto para {displayName}.",
+                _ => "Alvo A2DP: aguardando consulta",
+            };
     }
 
     private void RefreshButton_Click(object sender, RoutedEventArgs e) =>
@@ -595,6 +738,45 @@ public sealed partial class MainPage : Page
     private void LogsButton_Click(object sender, RoutedEventArgs e) =>
         _ = ShowLogsAsync();
 
+    private async Task<(IReadOnlyList<BluetoothDeviceModel> Devices, string? Failure)> TryGetDevicesAsync()
+    {
+        try
+        {
+            return (await deviceManager.GetDevicesAsync(BluetoothDeviceFilter.All, lifetime.Token), null);
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            logger.Error("App.Diagnostics.DevicesFailed", exception);
+            // Nunca renderizar uma leitura que falhou como zero dispositivos.
+            return ([], SetupHealthObserver.DescribeFailure(exception));
+        }
+    }
+
+    private async Task<(IReadOnlyList<AudioEndpointModel> Endpoints, string? Failure)> TryGetEndpointsAsync(
+        AudioEndpointDirection direction)
+    {
+        try
+        {
+            return (await endpointManager.GetEndpointsAsync(direction, lifetime.Token), null);
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            logger.Error("App.AudioEndpoints.Failed", exception, new Dictionary<string, object?>
+            {
+                ["direction"] = direction.ToString(),
+            });
+            return ([], SetupHealthObserver.DescribeFailure(exception));
+        }
+    }
+
     public Task ShowDiagnosticsAsync() => RunOperationAsync(ShowDiagnosticsCoreAsync);
 
     private async Task ShowDiagnosticsCoreAsync()
@@ -603,21 +785,45 @@ public sealed partial class MainPage : Page
         logger.Info("App.Diagnostics.Opened");
         try
         {
-            var currentDevices = await deviceManager.GetDevicesAsync(BluetoothDeviceFilter.All, lifetime.Token);
-            var renderEndpoints = await endpointManager.GetEndpointsAsync(AudioEndpointDirection.Render, lifetime.Token);
-            var captureEndpoints = await endpointManager.GetEndpointsAsync(AudioEndpointDirection.Capture, lifetime.Token);
-            var summary = $"Dispositivos observados: {currentDevices.Count}\n" +
-                          $"Endpoints de saída ativos: {renderEndpoints.Count}\n" +
-                          $"Endpoints de entrada ativos: {captureEndpoints.Count}\n" +
+            // A leitura do inventario e independente: uma falha dela nao pode derrubar as
+            // observacoes de adaptador, pacote, audio, A2DP e HFP do relatorio.
+            var (currentDevices, deviceFailure) = await TryGetDevicesAsync();
+            var (renderEndpointList, renderFailure) = await TryGetEndpointsAsync(AudioEndpointDirection.Render);
+            var (captureEndpointList, captureFailure) = await TryGetEndpointsAsync(AudioEndpointDirection.Capture);
+            // O relatório de setup só afirma o que foi observado; o HFP continua "não avaliado"
+            // até a ação explícita do botão HFP (o relatório nunca chama RequestAccess/RegisterApp).
+            var health = await BuildSetupHealthReportAsync(
+                lifetime.Token,
+                renderEndpointList,
+                captureEndpointList,
+                renderFailure,
+                captureFailure);
+            var summary = (deviceFailure is null
+                              ? $"Dispositivos observados: {currentDevices.Count}\n"
+                              : $"Dispositivos observados: falha na leitura ({deviceFailure}); as demais observações continuam válidas\n") +
+                          (renderFailure is null
+                              ? $"Endpoints de saída ativos: {renderEndpointList.Count}\n"
+                              : $"Endpoints de saída: falha na enumeração ({renderFailure})\n") +
+                          (captureFailure is null
+                              ? $"Endpoints de entrada ativos: {captureEndpointList.Count}\n"
+                              : $"Endpoints de entrada: falha na enumeração ({captureFailure})\n") +
                           $"Logs: {logger.LogDirectory}\n" +
                           "HFP: o botão executa RequestAccessAsync e registra o resultado real\n" +
-                          "Privacidade: IDs, nomes e endereços são redigidos no ZIP; áudio não é coletado.";
+                          "Privacidade: IDs, nomes e endereços são redigidos no ZIP. Incluídos: o snapshot de diagnóstico da bateria (valor atual, carga e origem), as observações da inspeção e a lista de endpoints. Excluídos: apelidos, favoritos e buscas; o histórico opt-in de bateria, os alertas e a linha do tempo da sessão; buffers e métricas de áudio; números de telefone. O ZIP fica local: não existe envio automático.\n\n" +
+                          "Relatório de setup\n" +
+                          FormatSetupHealthReport(health) + "\n\n" +
+                          "A atividade de sinal não é observável por esta API: endpoint ativo ou padrão não indica atividade nem audibilidade.";
+            logger.Info("App.Diagnostics.HealthReport", new Dictionary<string, object?>
+            {
+                ["lineCount"] = health.Lines.Count,
+                ["hasFailure"] = health.HasFailure,
+            });
             var dialog = new ContentDialog
             {
                 Title = "Diagnósticos",
                 Content = new ScrollViewer
                 {
-                    MaxHeight = 360,
+                    MaxHeight = 420,
                     Content = new TextBlock
                     {
                         Text = summary,
@@ -656,27 +862,33 @@ public sealed partial class MainPage : Page
 
     private async Task ShowLogsCoreAsync()
     {
-        var lines = logger.ReadRecent(maxLines: 1000, redactSensitive: false);
+        // A leitura percorre arquivos de log (dezenas de MiB no pior caso): sai do dispatcher
+        // da UI, que so monta o dialogo depois de receber a janela de linhas pronta. A janela
+        // redigida e a padrao e e tambem a que a copia usa.
+        var redacted = await Task.Run(
+            () => logger.ReadRecent(maxLines: 1000, redactSensitive: true),
+            lifetime.Token);
         logger.Info("App.LogViewer.Opened", new Dictionary<string, object?>
         {
             ["maxLines"] = 1000,
-            ["returnedLines"] = lines.Count,
-            ["redacted"] = false,
+            ["returnedLines"] = redacted.Count,
+            ["redacted"] = true,
         });
+
         // A janela compacta (e a escala de texto alta) fica abaixo da antiga largura
-        // mínima fixa: o painel usa o espaço disponível menos as margens do ContentDialog
-        // e nunca passa da janela (sem mínimo que force overflow). Sem XamlRoot medido o
-        // diálogo nem abre, então vale o tamanho confortável.
+        // minima fixa: o painel usa o espaco disponivel menos as margens do ContentDialog
+        // e nunca passa da janela (sem minimo que force overflow). Sem XamlRoot medido o
+        // dialogo nem abre, entao vale o tamanho confortavel.
         var availableSize = XamlRoot?.Size ?? default;
         var logWidth = availableSize.Width > 0
             ? Math.Min(720, Math.Max(0, availableSize.Width - 96))
             : 720;
         var logHeight = availableSize.Height > 0
-            ? Math.Min(420, Math.Max(0, availableSize.Height - 160))
+            ? Math.Min(420, Math.Max(0, availableSize.Height - 200))
             : 420;
         var logBox = new TextBox
         {
-            Text = lines.Count == 0 ? "Nenhum evento gravado ainda." : string.Join(Environment.NewLine, lines),
+            Text = FormatLogLines(redacted),
             IsReadOnly = true,
             AcceptsReturn = true,
             TextWrapping = TextWrapping.NoWrap,
@@ -684,23 +896,101 @@ public sealed partial class MainPage : Page
             Height = logHeight,
             FontFamily = new FontFamily("Cascadia Mono"),
         };
+        var rawToggle = new ToggleSwitch
+        {
+            Header = "Mostrar identificadores brutos",
+            OnContent = "Brutos (não compartilhe)",
+            OffContent = "Redigidos (padrão)",
+            IsOn = false,
+        };
+        rawToggle.Toggled += async (_, _) =>
+        {
+            try
+            {
+                var lines = rawToggle.IsOn
+                    ? await Task.Run(() => logger.ReadRecent(maxLines: 1000, redactSensitive: false), lifetime.Token)
+                    : redacted;
+                logBox.Text = FormatLogLines(lines);
+                logger.Info("App.LogViewer.RedactionChanged", new Dictionary<string, object?>
+                {
+                    ["redacted"] = !rawToggle.IsOn,
+                    ["returnedLines"] = lines.Count,
+                });
+            }
+            catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
+            {
+            }
+            catch (Exception exception)
+            {
+                logger.Error("App.LogViewer.RedactionFailed", exception);
+            }
+        };
+
         var dialog = new ContentDialog
         {
-            Title = $"Logs locais ({lines.Count} eventos)",
+            Title = $"Logs locais ({redacted.Count} eventos)",
             Content = new ScrollViewer
             {
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                Content = logBox,
+                Content = new StackPanel
+                {
+                    Spacing = 10,
+                    Children =
+                    {
+                        new TextBlock
+                        {
+                            Text = "Os identificadores redigidos são pseudônimos gerados a cada leitura: valem só nesta janela, não são gravados em lugar nenhum e não podem ser revertidos para o dispositivo. Copiar sempre usa a versão redigida, mesmo com os brutos na tela.",
+                            TextWrapping = TextWrapping.Wrap,
+                            Style = (Style)Resources["CaptionText"],
+                        },
+                        rawToggle,
+                        logBox,
+                    },
+                },
             },
+            PrimaryButtonText = "Copiar redigido",
             CloseButtonText = "Fechar",
+            DefaultButton = ContentDialogButton.Close,
             XamlRoot = XamlRoot,
         };
-        await ShowDialogAsync(dialog);
+        if (await ShowDialogAsync(dialog) == ContentDialogResult.Primary)
+        {
+            CopyRedactedLogs(redacted);
+        }
+
         logger.Info("App.LogViewer.Closed", new Dictionary<string, object?>
         {
-            ["displayedLines"] = lines.Count,
+            ["displayedLines"] = redacted.Count,
         });
+    }
+
+    private static string FormatLogLines(IReadOnlyList<string> lines) =>
+        lines.Count == 0 ? "Nenhum evento gravado ainda." : string.Join(Environment.NewLine, lines);
+
+    // A copia ignora o que esta na tela: o conteudo copiado e sempre a janela redigida lida no
+    // inicio, para o botao nunca colocar identificadores brutos na area de transferencia.
+    private void CopyRedactedLogs(IReadOnlyList<string> redacted)
+    {
+        try
+        {
+            var package = new DataPackage();
+            package.SetText(FormatLogLines(redacted));
+            Clipboard.SetContent(package);
+            StatusInfoBar.Severity = InfoBarSeverity.Success;
+            StatusInfoBar.Message = "Logs redigidos copiados; os pseudônimos são desta leitura e não são persistidos.";
+            logger.Info("App.LogViewer.Copied", new Dictionary<string, object?>
+            {
+                ["redacted"] = true,
+                ["lineCount"] = redacted.Count,
+            });
+        }
+        catch (Exception exception)
+        {
+            logger.Error("App.LogViewer.CopyFailed", exception);
+            StatusInfoBar.Severity = InfoBarSeverity.Warning;
+            StatusInfoBar.Message = "Não foi possível copiar os logs; consulte Logs.";
+        }
     }
 
     private async Task<ContentDialogResult> ShowDialogAsync(ContentDialog dialog)
@@ -779,7 +1069,7 @@ public sealed partial class MainPage : Page
         {
             var connected = await media.ConnectAsync(
                 requestedDeviceId, requestedA2dpDeviceId,
-                AutoReconnectCheckBox.IsChecked == true, lifetime.Token,
+                PreferenceFor(requestedDeviceId).AutoReconnect, lifetime.Token,
                 () => IsCurrentSelection(requestedDeviceId, epoch));
             if (!IsCurrentSelection(requestedDeviceId, epoch))
             {
@@ -848,14 +1138,45 @@ public sealed partial class MainPage : Page
         }
 
         var enabled = AutoReconnectCheckBox.IsChecked == true;
+        var deviceId = selectedDeviceId;
+        if (deviceId is null)
+        {
+            return;
+        }
+
+        if (enabled == PreferenceFor(deviceId).AutoReconnect)
+        {
+            // Eco da restauracao da preferencia ao trocar de dispositivo: nao ha clique novo.
+            return;
+        }
+
+        devicePreferences = devicePreferences.WithAutoReconnect(deviceId, enabled);
+        PersistDevicePreferences();
+        var device = devices.TryGetValue(deviceId, out var found) ? found : null;
+        var arm = enabled && BluetoothMediaReconnectPolicy.ShouldArm(requested: true, device, selectedA2dpDeviceId);
         logger.Info("App.A2DP.AutoReconnectSetting.Changed", new Dictionary<string, object?>
         {
             ["enabled"] = enabled,
-            ["deviceId"] = selectedDeviceId,
-            ["a2dpDeviceId"] = selectedA2dpDeviceId,
+            ["armed"] = arm,
+            ["deviceId"] = deviceId,
+            ["a2dpDeviceId"] = arm ? selectedA2dpDeviceId : null,
         });
-        await media.SetReconnectAsync(
-            enabled, selectedDeviceId, selectedA2dpDeviceId, lifetime.Token);
+
+        if (enabled && !arm)
+        {
+            // A escolha fica gravada; armar exige um alvo confirmado pela descoberta atual.
+            ReconnectPreferenceText.Text = "Reconexão registrada; ela arma quando a descoberta confirmar um alvo A2DP presente para este dispositivo.";
+            return;
+        }
+
+        await media.SetReconnectAsync(arm, deviceId, arm ? selectedA2dpDeviceId : null, lifetime.Token);
+        ReconnectPreferenceText.Text = enabled
+            ? "Reconexão automática armada para o alvo confirmado deste dispositivo."
+            : "Reconexão automática desativada (padrão).";
+        RecordTimeline(
+            SessionTimelineKind.MediaAudio,
+            deviceId,
+            enabled ? "Reconexão automática ativada pelo usuário" : "Reconexão automática desativada pelo usuário");
     }
 
     private void HfpEnableButton_Click(object sender, RoutedEventArgs e) =>
@@ -872,6 +1193,10 @@ public sealed partial class MainPage : Page
             ["transportDeviceId"] = requestedTransportId,
         });
         HfpEnableButton.IsEnabled = false;
+        // A acao cobre duas etapas: a reconsulta de transportes (enumeracao passiva) e o
+        // acesso/registro explicito. O catch precisa saber qual delas falhou.
+        var activationStarted = false;
+        var requeryMatchCount = 0;
         try
         {
             if (requestedDeviceId is null || !devices.TryGetValue(requestedDeviceId, out var device))
@@ -907,19 +1232,31 @@ public sealed partial class MainPage : Page
                     return;
                 }
 
+                // A reconsulta deu certo e ainda pertence a selecao atual: uma falha antiga de
+                // enumeracao nao descreve mais o estado. O clear fica depois dos guardas para uma
+                // resposta superseded nao apagar a falha da selecao atual.
+                hfpEnumerationFailure = null;
                 var matches = BluetoothDeviceCorrelation.FindMatches(device, targets);
+                requeryMatchCount = matches.Length;
                 requestedTransportId = matches.Length == 1 ? matches[0].Id : null;
                 selectedHfpTransportId = requestedTransportId;
             }
 
             if (requestedTransportId is null)
             {
+                // Ambiguidade nao e ausencia: a mensagem diz quantos transportes existem e que
+                // nenhum alvo foi ativado, em vez de afirmar que o seletor nao retornou nada.
                 HfpStatusInfoBar.Severity = InfoBarSeverity.Warning;
-                HfpStatusInfoBar.Title = "HFP não exposto para este dispositivo";
-                HfpStatusInfoBar.Message = "O seletor oficial não retornou um transporte compatível; consulte Logs.";
+                HfpStatusInfoBar.Title = requeryMatchCount > 1
+                    ? "Transportes HFP ambíguos"
+                    : "HFP não exposto para este dispositivo";
+                HfpStatusInfoBar.Message = requeryMatchCount > 1
+                    ? $"Foram encontrados {requeryMatchCount} transportes HFP; nenhum alvo foi ativado por ambiguidade."
+                    : "O seletor oficial não retornou um transporte compatível; consulte Logs.";
                 logger.Info("App.HFP.Enable.NotAvailable", new Dictionary<string, object?>
                 {
                     ["deviceId"] = device.Id,
+                    ["matchCount"] = requeryMatchCount,
                 });
                 return;
             }
@@ -927,11 +1264,19 @@ public sealed partial class MainPage : Page
             HfpStatusInfoBar.Severity = InfoBarSeverity.Informational;
             HfpStatusInfoBar.Title = "Solicitando acesso HFP";
             HfpStatusInfoBar.Message = "Solicitando a permissão documentada e tentando registrar o transporte...";
+            activationStarted = true;
             var result = await hfpService.ActivateAsync(requestedTransportId, lifetime.Token);
             if (!IsCurrentSelection(device.Id, epoch))
             {
+                // Acao superseded (o usuario trocou de dispositivo enquanto ela corria): o
+                // resultado nao pode contaminar a avaliacao de HFP da selecao atual.
                 return;
             }
+
+            // O relatorio de saude so sai de "nao avaliado" com o resultado desta acao explicita,
+            // e esse resultado (mesmo uma negativa) substitui a falha anterior da mesma etapa.
+            hfpActivationFailure = null;
+            hfpActivationResult = $"{result.Status} (0x{result.HResult:X8})";
             HfpStatusInfoBar.Severity = result.Succeeded ? InfoBarSeverity.Success : InfoBarSeverity.Warning;
             HfpStatusInfoBar.Title = result.Succeeded ? "HFP ativo" : $"HFP: {result.Status}";
             HfpStatusInfoBar.Message = result.Succeeded
@@ -955,6 +1300,23 @@ public sealed partial class MainPage : Page
         }
         catch (Exception exception)
         {
+            // So a selecao que originou a acao registra a falha no relatorio de saude: uma acao
+            // antiga nao pode reescrever o estado de HFP do dispositivo selecionado agora.
+            if (requestedDeviceId is not null && IsCurrentSelection(requestedDeviceId, epoch))
+            {
+                if (activationStarted)
+                {
+                    // Etapa de acesso/registro: nunca rotulada como falha de enumeracao.
+                    hfpActivationFailure = SetupHealthObserver.DescribeFailure(exception);
+                }
+                else
+                {
+                    // A falha veio da reconsulta de transportes (enumeracao passiva): cada etapa
+                    // tem o proprio campo no relatorio de saude.
+                    NoteHfpFailure(exception);
+                }
+            }
+
             logger.Error("App.HFP.EnableButton.Failed", exception, new Dictionary<string, object?>
             {
                 ["deviceId"] = requestedDeviceId,
@@ -965,8 +1327,10 @@ public sealed partial class MainPage : Page
                 return;
             }
             HfpStatusInfoBar.Severity = InfoBarSeverity.Error;
-            HfpStatusInfoBar.Title = "Falha ao ativar HFP";
-            HfpStatusInfoBar.Message = "A ativação falhou; o HRESULT e a stack trace foram gravados nos Logs.";
+            HfpStatusInfoBar.Title = activationStarted ? "Falha ao ativar HFP" : "Falha ao consultar o HFP";
+            HfpStatusInfoBar.Message = activationStarted
+                ? "A ativação falhou; o HRESULT e a stack trace foram gravados nos Logs."
+                : "A reconsulta do transporte HFP falhou; o HRESULT e a stack trace foram gravados nos Logs.";
         }
         finally
         {
@@ -1043,6 +1407,14 @@ public sealed partial class MainPage : Page
         SummaryView.Visibility = showAudio || showDiagnostics ? Visibility.Collapsed : Visibility.Visible;
         AudioView.Visibility = showAudio ? Visibility.Visible : Visibility.Collapsed;
         DiagnosticsView.Visibility = showDiagnostics ? Visibility.Visible : Visibility.Collapsed;
+        if (showDiagnostics)
+        {
+            // As superficies de sessao so se atualizam enquanto estao visiveis (caminho rapido
+            // quando ocultas), entao ativar a aba as atualiza com o que foi registrado nesse meio
+            // tempo - sem esperar o proximo evento ou selecao.
+            RefreshTimelineSurface();
+            RefreshBatteryHistorySurface();
+        }
     }
 
     private void OutputEndpointComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -1088,7 +1460,8 @@ public sealed partial class MainPage : Page
         DeviceDetailContent.Visibility = Visibility.Visible;
         SelectedDeviceStatus.Visibility = Visibility.Visible;
         DetailSelectorBar.Visibility = Visibility.Visible;
-        SelectedDeviceName.Text = device.Name;
+        // O apelido e a exibicao escolhida pelo usuario; a identidade segue no Id real.
+        SelectedDeviceName.Text = PreferenceFor(device.Id).DisplayName(device.Name);
         SelectedDeviceSubtitle.Text =
             $"{BluetoothDeviceTextFormatter.FormatCategory(device.Category)} · observado em {device.LastUpdated.ToLocalTime():HH:mm:ss}";
         var connectedEndpointCount = device.Endpoints.Count(endpoint => endpoint.IsConnected == true);
@@ -1114,6 +1487,8 @@ public sealed partial class MainPage : Page
             batteryTelemetry.TryGet(device.Id, out var telemetry) ? telemetry : null);
         CapabilitiesText.Text = BluetoothDeviceTextFormatter.FormatCapabilities(device.Capabilities);
         InspectButton.IsEnabled = !disposed;
+        RefreshTimelineSurface();
+        RefreshBatteryHistorySurface();
         if (selectedInspection is not null && SameId(selectedInspection.DeviceId, device.Id))
         {
             RenderInspection(selectedInspection);
@@ -1150,7 +1525,9 @@ public sealed partial class MainPage : Page
         selectedInspection = null;
         remoteVolumeStatus = null;
         selectedA2dpDeviceId = null;
+        a2dpMatchCount = -1;
         selectedHfpTransportId = null;
+        ClearHfpOutcome();
         MediaAudioButton.IsEnabled = false;
         MediaAudioButton.Content = "Nenhum alvo A2DP confirmado";
         A2dpTargetText.Text = "Alvo A2DP: aguardando seleção";
@@ -1161,9 +1538,28 @@ public sealed partial class MainPage : Page
         HfpStatusInfoBar.Title = "HFP aguardando teste";
         HfpStatusInfoBar.Message = "Selecione um smartphone e use o botão para solicitar o acesso real ao transporte telefônico.";
         InspectButton.IsEnabled = false;
+        AutoReconnectCheckBox.IsChecked = false;
+        AutoReconnectCheckBox.IsEnabled = false;
+        ReconnectPreferenceText.Text = "Selecione um dispositivo para consultar a reconexão automática persistida.";
         ResetInspectionSurface();
         RenderRemoteVolumeStatus(null);
+        RefreshTimelineSurface();
+        RefreshBatteryHistorySurface();
     }
+
+    private static string DescribeDeviceChange(BluetoothDeviceChange change) => change.Kind switch
+    {
+        BluetoothDeviceChangeKind.Removed => "Removido do Windows",
+        _ => $"{(change.Kind == BluetoothDeviceChangeKind.Added ? "Adicionado" : "Atualizado")} · "
+            + $"conectado: {YesNo(change.Device?.IsConnected)} · presente: {YesNo(change.Device?.IsPresent)} · emparelhado: {YesNo(change.Device?.IsPaired)}",
+    };
+
+    private static string YesNo(bool? value) => value switch
+    {
+        true => "sim",
+        false => "não",
+        _ => "desconhecido",
+    };
 
     private void ResetInspectionSurface()
     {

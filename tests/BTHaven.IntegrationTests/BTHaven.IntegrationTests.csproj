@@ -15,7 +15,10 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="../../src/BTHaven.App/BatteryTextFormatter.cs" Link="BatteryTextFormatter.cs" />
+    <Compile Include="../../src/BTHaven.App/BluetoothDeviceTextFormatter.cs" Link="BluetoothDeviceTextFormatter.cs" />
     <Compile Include="../../src/BTHaven.App/DeviceCapabilityProvenance.cs" Link="DeviceCapabilityProvenance.cs" />
+    <Compile Include="../../src/BTHaven.App/DeviceChangeWatchSupervisor.cs" Link="DeviceChangeWatchSupervisor.cs" />
+    <Compile Include="../../src/BTHaven.App/DeviceRowViewModel.cs" Link="DeviceRowViewModel.cs" />
     <Compile Include="../../src/BTHaven.App/MediaAudioActionState.cs" Link="MediaAudioActionState.cs" />
     <Compile Include="../../src/BTHaven.App/OperationLifetime.cs" Link="OperationLifetime.cs" />
     <Compile Include="../../src/BTHaven.App/MediaConnectionCoordinator.cs" Link="MediaConnectionCoordinator.cs" />

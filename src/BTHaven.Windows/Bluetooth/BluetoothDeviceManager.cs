@@ -31,9 +31,13 @@ public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisp
     private readonly Dictionary<string, string> endpointLogicalKeys = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> reliableIdentityLogicalKeys = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, BluetoothDeviceObservation> endpointObservations = new(StringComparer.OrdinalIgnoreCase);
+    // Fila compartilhada com um unico consumidor: a pagina consome por um supervisor que so reata
+    // depois de a assinatura anterior terminar. SingleReader declara essa otimizacao porque dois
+    // enumeradores concorrentes competiriam pelos eventos (cada um receberia so uma parte) em vez
+    // de cada um receber tudo; um leitor morto deixaria a fila crescendo sem destino.
     private readonly Channel<BluetoothDeviceChange> changes = Channel.CreateUnbounded<BluetoothDeviceChange>(new UnboundedChannelOptions
     {
-        SingleReader = false,
+        SingleReader = true,
         SingleWriter = false,
         AllowSynchronousContinuations = false,
     });
@@ -76,6 +80,10 @@ public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisp
         return result;
     }
 
+    // Um leitor por vez e o contrato do canal: os eventos saem de uma fila compartilhada, entao
+    // dois enumeradores concorrentes competem por eles (cada evento vai para um so) em vez de cada
+    // um receber tudo. Quando a assinatura atual termina (canal concluido) ou falha, ela libera o
+    // leitor e o proximo WatchAsync retoma o que ficou na fila.
     public async IAsyncEnumerable<BluetoothDeviceChange> WatchAsync(
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
@@ -288,21 +296,13 @@ public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisp
             BluetoothDeviceObservation? previous;
             lock (sync)
             {
-                var endpointKey = EndpointKey(update.Id, transport);
-                if (!endpointObservations.TryGetValue(endpointKey, out previous))
-                {
-                    logger.Info("Bluetooth.Device.UpdateIgnored", new Dictionary<string, object?>
-                    {
-                        ["deviceId"] = update.Id,
-                        ["transport"] = transport.ToString(),
-                        ["reason"] = "Update arrived before Added or after Removed",
-                    });
-                    return;
-                }
+                endpointObservations.TryGetValue(EndpointKey(update.Id, transport), out previous);
             }
 
             if (previous is null)
             {
+                // A observacao e imutavel: o log fica fora do lock para nao segurar a secao
+                // critica durante a escrita em disco.
                 logger.Info("Bluetooth.Device.UpdateIgnored", new Dictionary<string, object?>
                 {
                     ["deviceId"] = update.Id,

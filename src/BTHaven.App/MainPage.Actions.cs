@@ -80,24 +80,32 @@ public sealed partial class MainPage
 
     private async Task ToggleMediaAsync(object sender)
     {
-        if (suppressMediaToggleEvents
-            || sender is not ToggleSwitch toggle
-            || toggle.Tag is not string deviceId
-            || !devices.TryGetValue(deviceId, out var device))
+        if (sender is not ToggleSwitch toggle
+            || toggle.DataContext is not DeviceRowViewModel row
+            || !devices.TryGetValue(row.Id, out var device))
         {
             return;
         }
 
-        toggle.IsEnabled = false;
+        var requested = toggle.IsOn;
+        // O estado do switch pertence ao modelo da linha: o pedido do usuário vira o valor
+        // exibido e o "ocupado" desabilita o controle pelo binding. A conclusão publica o
+        // estado autoritativo do coordenador, então uma conexão que falha volta a "desligado"
+        // no próprio controle, sem escrita local de IsOn/IsEnabled.
+        if (!row.TryBeginMediaToggle(requested))
+        {
+            return;
+        }
+
         try
         {
-            if (toggle.IsOn)
+            if (requested)
             {
                 var targets = await a2dpService.GetAvailableDevicesAsync(lifetime.Token);
+                NoteA2dpDiscovery(targets.Count);
                 var matches = BluetoothDeviceCorrelation.FindMatches(device, targets);
                 if (matches.Length != 1)
                 {
-                    SetMediaToggleState(toggle, false);
                     StatusInfoBar.Severity = InfoBarSeverity.Warning;
                     StatusInfoBar.Message = matches.Length == 0
                         ? "Nenhum alvo A2DP oficial correspondeu a este dispositivo."
@@ -110,16 +118,17 @@ public sealed partial class MainPage
                 {
                     selectedA2dpDeviceId = targetId;
                 }
+                // A acao pode partir da linha de qualquer dispositivo, entao a reconexao vem da
+                // preferencia daquele dispositivo - nunca da caixa do dispositivo selecionado.
                 var connected = await media.ConnectAsync(
-                    device.Id, targetId, AutoReconnectCheckBox.IsChecked == true, lifetime.Token);
+                    device.Id, targetId, PreferenceFor(device.Id).AutoReconnect, lifetime.Token);
                 if (connected)
                 {
                     StatusInfoBar.Severity = InfoBarSeverity.Success;
-                    StatusInfoBar.Message = $"Áudio A2DP ativo para {device.Name}. Reproduza mídia no telefone para exercitar o caminho.";
+                    StatusInfoBar.Message = $"Áudio A2DP ativo para {PreferenceFor(device.Id).DisplayName(device.Name)}. Reproduza mídia no telefone para exercitar o caminho.";
                 }
                 else
                 {
-                    SetMediaToggleState(toggle, false);
                     StatusInfoBar.Severity = InfoBarSeverity.Error;
                     StatusInfoBar.Message = "O Windows não abriu a conexão A2DP; consulte Logs para o HRESULT.";
                 }
@@ -138,15 +147,18 @@ public sealed partial class MainPage
         {
             logger.Error("App.MediaToggle.Failed", exception, new Dictionary<string, object?>
             {
-                ["deviceId"] = deviceId,
-                ["isOn"] = toggle.IsOn,
+                ["deviceId"] = device.Id,
+                ["isOn"] = requested,
             });
-            SetMediaToggleState(toggle, false);
             StatusInfoBar.Severity = InfoBarSeverity.Error;
             StatusInfoBar.Message = "Falha na ação de mídia; o HRESULT e a stack trace foram gravados nos Logs.";
         }
         finally
         {
+            // O coordenador é a autoridade sobre a mídia: falha de conexão, alvo ambíguo,
+            // cancelamento, desconexão externa e desligamento pelo usuário convergem para o
+            // mesmo valor, e o binding aplica esse valor no controle.
+            row.CompleteMediaToggle(SameId(media.ActiveDeviceId, device.Id));
             RefreshRows();
         }
     }
@@ -204,19 +216,6 @@ public sealed partial class MainPage
         finally
         {
             RemoteVolumeButton.IsEnabled = remoteVolumeStatus?.CanControl == true && !disposed;
-        }
-    }
-
-    private void SetMediaToggleState(ToggleSwitch toggle, bool isOn)
-    {
-        suppressMediaToggleEvents = true;
-        try
-        {
-            toggle.IsOn = isOn;
-        }
-        finally
-        {
-            suppressMediaToggleEvents = false;
         }
     }
 }

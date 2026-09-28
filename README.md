@@ -18,7 +18,7 @@ BTHaven makes a Windows 11 PC a practical local hub for Bluetooth devices: phone
 
 It is also deliberately conservative about what it claims. Anything that depends on restricted, undocumented or profile-specific Windows behavior is preceded by a small executable probe that records real HRESULTs and capability results instead of assumptions. The HFP (phone call) path is a hard architecture gate: the app calls the real API, shows the real result, and never presents call audio as working before access, registration, transport and a bidirectional call test actually pass.
 
-Everything is local-first. There is no telemetry, no account, and no audio upload path.
+Everything is local-first. There is no account and no automated telemetry or diagnostics upload path: logs and diagnostics stay on disk, and the export's privacy notice (plus its `manifest.json`) lists exactly what the archive contains and what it excludes - see [Privacy](#privacy).
 
 ## How it works
 
@@ -72,7 +72,7 @@ See [`docs/architecture.md`](docs/architecture.md) for the full boundary descrip
 | Desktop UI | WinUI 3 / Windows App SDK 2.4.0, packaged with MSIX tooling |
 | Tray integration | `H.NotifyIcon.WinUI` |
 | Bluetooth / devices | `Windows.Devices.Bluetooth`, `Windows.Devices.Enumeration` (`DeviceWatcher`), GATT client |
-| Audio | `Windows.Media.Audio.AudioPlaybackConnection` (A2DP sink), Core Audio / WASAPI via `NAudio` 2.2.1 |
+| Audio | `Windows.Media.Audio.AudioPlaybackConnection` (A2DP sink), Core Audio / WASAPI via `NAudio.Wasapi` 2.2.1 |
 | Calls (gated) | `Windows.ApplicationModel.Calls.PhoneLineTransportDevice` |
 | Tests | xUnit 2.9.3 with `Microsoft.NET.Test.Sdk` 17.12.0 |
 | Build orchestration | MSBuild via the .NET SDK; `BTHaven.slnx` solution file |
@@ -106,7 +106,7 @@ dotnet build src/BTHaven.Core/BTHaven.Core.csproj -c Release
 dotnet test  tests/BTHaven.Core.Tests/BTHaven.Core.Tests.csproj -c Release
 ```
 
-The current core suite contains 66 tests. A successful run reports no failures.
+The core suite covers the domain policies and runs green on Linux x64; a successful run reports no failures.
 
 ### 2. Build on Windows
 
@@ -176,11 +176,17 @@ Probes fail closed: a missing device, unavailable capability, denied access or u
 - per-device detail panel: connection state, transport, address, `ContainerId`, battery value and source, observed capabilities;
 - battery per provider chain, showing source, confidence, observation time and `unavailable` when no source is trustworthy;
 - **media audio**: starts the official `AudioPlaybackConnection` path for the selected phone target, with the Windows output endpoint selector and an explicit warning when the selected endpoint is not the system default;
-- controlled A2DP reconnect with a capped backoff schedule (1, 2, 5, 10, 30, 60 s);
+- controlled A2DP reconnect with a capped backoff schedule (1, 2, 5, 10, 30, 60 s) and a per-device preference persisted locally, off by default: it only arms after the current discovery confirms a present, media-eligible target;
+- local search over name, alias, id and address, plus pins and favorites with a deterministic pinned-first order and a display-only alias that never replaces the real device id;
+- opt-in battery history and low-battery alerts (20% threshold, 25% re-arm, at most one *attempted* notification per device per hour in the current session, since the limit lives in memory and resets with the app) built only from real readings published by the battery coordinator, kept in memory and excluded from exports;
+- an in-session timeline of device, battery and A2DP observations (bounded, in memory only). It keeps summarized battery changes even while the detailed history/alerts opt-in is off, and turning the opt-in off clears the detailed history and the alert state but leaves the timeline entries already recorded;
+- a truthful setup/health report inside Diagnostics: adapter, OS/runtime/package, render/capture endpoints, A2DP discovery and sink state, and HFP reported as gated/not assessed until the explicit HFP button runs (the report never calls `RequestAccessAsync`/`RegisterApp`);
+- a settings dialog for close behaviour (hide to tray by default), shared log retention (20/40/100/200 files, 40 by default) and the battery history opt-in;
+- a log viewer with a redaction toggle (redacted by default) and a Copy action that always copies the redacted snapshot, even while raw identifiers are on screen;
 - **phone calls**: a button that calls the real `PhoneLineTransportDevice` access/registration path and reports the actual system result;
 - detailed on-demand device inspection, including Windows properties, GATT and RFCOMM evidence;
 - remote phone-volume capability reporting that leaves controls unavailable when Windows exposes no supported route;
-- local structured logs and a diagnostics ZIP export that redacts sensitive fields before writing;
+- local structured logs and a diagnostics ZIP export (schema 5) that redacts sensitive fields before writing and ships a privacy/completeness `manifest.json`;
 - tray icon with open / diagnostics / exit.
 
 The application UI strings are currently Portuguese (pt-BR); repository documentation is English.
@@ -246,9 +252,9 @@ What exists:
 - `tests/BTHaven.IntegrationTests` — Windows service regression tests plus live `DeviceWatcher`, WASAPI and A2DP checks. Tests tagged `RequiresHardware` are excluded from CI; positive Bluetooth media, battery and HFP results require selected hardware.
 - `probes/` — executable evidence for every restricted Windows path.
 
-`tests/BTHaven.Core.Tests` holds **66 tests and all 66 pass on Linux x64** (verified with .NET SDK 10.0.401). `tests/BTHaven.IntegrationTests` holds **121 hardware-free test cases** (127 cases in total, 6 tagged `RequiresHardware`); that number is a count of the cases present in the suite, not a result — those tests target Windows and only execute there.
+`tests/BTHaven.Core.Tests` holds the cross-platform domain-policy suite and passes on Linux x64 (verified with .NET SDK 10.0.401). `tests/BTHaven.IntegrationTests` holds the Windows-targeted suite (including the cases tagged `RequiresHardware`); it only executes on Windows, where CI runs the hardware-free subset.
 
-The cross-platform core was built and tested on Linux x64 with .NET SDK 10.0.401 at this revision, which covers `BTHaven.Core` and its 66 tests, not the Windows-targeted suites.
+The cross-platform core was built and tested on Linux x64 with .NET SDK 10.0.401 at this revision, which covers `BTHaven.Core` and its unit tests, not the Windows-targeted suites.
 
 The Windows-targeted projects cannot be executed on Linux or macOS. With the .NET SDK on Linux they fail closed, which is the intended guard rail:
 
@@ -287,6 +293,7 @@ Known limitations:
 - HFP: the runtime type and `CallsPhoneContract` v5 exist and a concrete Bluetooth transport is enumerated, but `RequestAccessAsync()` returns `DeniedBySystem` and `RegisterApp()` raises `UnauthorizedAccessException` (`HRESULT 0x80070005`). The restricted `phoneLineTransportManagement` capability is deliberately not declared in the normal manifest, so the app stays installable and the UI reports the real denial. Generic HFP Hands-Free Unit support for arbitrary phones is not proven;
 - no AEC, noise suppression or AGC yet; the MVP prioritizes headsets over speakerphone;
 - no vendor-specific battery hacks, no Phone Link reverse engineering, no HCI injection, no unsigned or virtual audio driver;
+- no peak meter and no loopback capture: the Windows capability/hardware probe needed to prove that path is unavailable in this environment, so the app reports endpoint/default status only and states explicitly that it does not indicate signal activity or audibility (see [`docs/limitations.md`](docs/limitations.md));
 - probe results are machine- and device-dependent: a probe can prove an API path on one machine, not universal compatibility.
 
 Raw probe and test output can contain device names, IDs, Bluetooth addresses, phone numbers and endpoint names. Redact those values before publishing logs in a public issue.
@@ -305,7 +312,9 @@ Raw probe and test output can contain device names, IDs, Bluetooth addresses, ph
 
 Local logs under `%LOCALAPPDATA%\BTHaven\Logs` keep raw identifiers for troubleshooting. BTHaven has no automated log or diagnostics upload path; users can still copy or share these files, so raw logs should not be published.
 
-Diagnostics ZIPs replace identities with random per-export pseudonyms (`redacted:<per-export token>:<sequence>`), shared across the JSON payload and log entries within that export. Names and free-text errors are redacted; service, RFCOMM and protocol UUIDs and diagnostic metadata are retained. This is pseudonymization, not full anonymity: timestamps, capabilities and other retained metadata can still identify or correlate a device. Review an export before sharing it. See [`docs/architecture.md`](docs/architecture.md#diagnostics).
+The log viewer opens redacted by default and can reveal raw identifiers for local troubleshooting; either way, Copy puts only the redacted snapshot on the clipboard, and the redacted pseudonyms exist for that one view and are not persisted. Device aliases, pins, favorites and search queries are local display state: they are never logged, never exported and never replace the device id used for identity and correlation. Battery history and alerts stay in memory, and the in-session timeline is never persisted or exported.
+
+Diagnostics ZIPs replace identities with random per-export pseudonyms (`redacted:<per-export token>:<sequence>`), shared across the JSON payload and log entries within that export. Names and free-text errors are redacted; service, RFCOMM and protocol UUIDs and diagnostic metadata are retained. The archive does include the live battery diagnostic snapshot (current percentage, charging state and source) and the inspection battery observations, while the opt-in battery history, the alert state, the session timeline, audio buffers, phone numbers and caller IDs are excluded - and there is no automated upload path, the ZIP is written locally. Each archive also contains `manifest.json`, which lists the entries, the privacy rules and how complete each section is, without any raw identifier. This is pseudonymization, not full anonymity: timestamps, capabilities and other retained metadata can still identify or correlate a device. Review an export before sharing it. See [`docs/architecture.md`](docs/architecture.md#diagnostics).
 
 ## Continuous integration
 

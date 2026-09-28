@@ -146,6 +146,14 @@
                         <FontIcon Glyph="&#xE9D9;" />
                     </AppBarButton.Icon>
                 </AppBarButton>
+                <AppBarButton x:Name="SettingsButton"
+                              Label="Configurações"
+                              Click="SettingsButton_Click"
+                              AutomationProperties.Name="Abrir configurações">
+                    <AppBarButton.Icon>
+                        <FontIcon Glyph="&#xE713;" />
+                    </AppBarButton.Icon>
+                </AppBarButton>
             </CommandBar>
         </Grid>
 
@@ -186,9 +194,18 @@
                     <Grid x:Name="DeviceFilterHeader"
                           Grid.Row="1"
                       Padding="16,0,16,16"
+                          RowDefinitions="Auto,Auto"
+                          RowSpacing="8"
                           ColumnDefinitions="*,Auto"
                           ColumnSpacing="8">
+                        <TextBox x:Name="SearchBox"
+                                 Grid.Row="0"
+                                 Grid.ColumnSpan="2"
+                                 PlaceholderText="Buscar por nome, apelido, id ou endereço"
+                                 TextChanged="SearchBox_TextChanged"
+                                 AutomationProperties.Name="Buscar dispositivos" />
                         <ComboBox x:Name="FilterComboBox"
+                                  Grid.Row="1"
                                   Header="Filtrar dispositivos"
                                   HorizontalAlignment="Stretch"
                                   SelectionChanged="FilterComboBox_SelectionChanged"
@@ -204,6 +221,7 @@
                         </ComboBox>
                         <AppBarButton x:Name="RefreshButton"
                                   ToolTipService.ToolTip="Atualizar dispositivos (F5)"
+                                      Grid.Row="1"
                                       Grid.Column="1"
                                       Icon="Refresh"
                                       Label="Atualizar"
@@ -232,7 +250,7 @@
                             <ListView.ItemTemplate>
                                 <DataTemplate>
                             <Grid Padding="12"
-                                  ColumnDefinitions="40,*"
+                                  ColumnDefinitions="40,*,Auto"
                                   RowDefinitions="Auto,Auto"
                                   ColumnSpacing="12"
                                   RowSpacing="10"
@@ -244,9 +262,17 @@
                                     <FontIcon Glyph="{Binding IconGlyph}" FontSize="20" />
                                 </Border>
                                 <StackPanel Grid.Column="1" Spacing="3">
-                                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold"
-                                               TextTrimming="CharacterEllipsis"
-                                               ToolTipService.ToolTip="{Binding Name}" />
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <TextBlock Text="{Binding PreferenceGlyph}"
+                                                   FontFamily="Segoe Fluent Icons"
+                                                   FontSize="12"
+                                                   VerticalAlignment="Center"
+                                                   Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                                   AutomationProperties.Name="{Binding PreferenceAutomationText}" />
+                                        <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   ToolTipService.ToolTip="{Binding DisplayName}" />
+                                    </StackPanel>
                                     <TextBlock Text="{Binding Summary}" Style="{StaticResource CaptionText}"
                                                MaxLines="2" TextTrimming="CharacterEllipsis" />
                                     <TextBlock Text="{Binding StatusText}"
@@ -258,7 +284,16 @@
                                                Foreground="{ThemeResource SystemFillColorSuccessBrush}"
                                                Visibility="{Binding IsConnected, Converter={StaticResource BoolToVisibility}}" />
                                 </StackPanel>
-                                <Grid Grid.Row="1" Grid.ColumnSpan="2"
+                                <Button Grid.Column="2"
+                                        VerticalAlignment="Top"
+                                        Padding="6,2,6,2"
+                                        Background="Transparent"
+                                        BorderThickness="0"
+                                        Click="DeviceRowMore_Click"
+                                        AutomationProperties.Name="Mais opções deste dispositivo">
+                                    <FontIcon Glyph="&#xE712;" FontSize="14" />
+                                </Button>
+                                <Grid Grid.Row="1" Grid.ColumnSpan="3"
                                       ColumnDefinitions="*,Auto" ColumnSpacing="8">
                                     <StackPanel Spacing="2" VerticalAlignment="Center">
                                         <TextBlock Text="{Binding BatteryText}" Style="{StaticResource CaptionText}"
@@ -268,9 +303,12 @@
                                                    TextTrimming="CharacterEllipsis" MaxLines="1"
                                                    ToolTipService.ToolTip="{Binding TelemetryText}" />
                                     </StackPanel>
-                                    <ToggleSwitch Grid.Column="1" Tag="{Binding Id}"
-                                                  IsOn="{Binding MediaEnabled}"
-                                                  IsEnabled="{Binding MediaToggleEnabled}"
+                                    <!-- O estado do switch vem só do modelo da linha: a página
+                                         nunca escreve IsOn/IsEnabled no controle, porque um
+                                         valor local venceria o binding de uma via. -->
+                                    <ToggleSwitch Grid.Column="1"
+                                                  IsOn="{Binding MediaEnabled, Mode=OneWay}"
+                                                  IsEnabled="{Binding MediaToggleEnabled, Mode=OneWay}"
                                                   Toggled="MediaToggleSwitch_Toggled"
                                                   OnContent="Áudio ativo" OffContent="Áudio"
                                                   AutomationProperties.Name="{Binding MediaAutomationName}" />
@@ -461,10 +499,14 @@
                                         HorizontalAlignment="Left"
                                         Style="{StaticResource AccentButtonStyle}" />
                                 <CheckBox x:Name="AutoReconnectCheckBox"
-                                          Content="Reconectar áudio automaticamente"
-                                          IsChecked="True"
+                                          Content="Reconectar áudio automaticamente neste dispositivo"
+                                          IsChecked="False"
                                           Checked="AutoReconnectCheckBox_Changed"
                                           Unchecked="AutoReconnectCheckBox_Changed" />
+                                <TextBlock x:Name="ReconnectPreferenceText"
+                                           Text="Reconexão automática desativada (padrão). A escolha fica gravada por dispositivo e nunca reconecta apenas pelo id salvo."
+                                           TextWrapping="Wrap"
+                                           Style="{StaticResource CaptionText}" />
                                 <ComboBox x:Name="OutputEndpointComboBox"
                                           Header="Endpoint padrão observado"
                                           DisplayMemberPath="Name"
@@ -472,6 +514,25 @@
                                 <TextBlock Text="A AudioPlaybackConnection pública não aceita endpoint arbitrário por conexão. Para ouvir no headset, deixe-o como dispositivo padrão de reprodução do Windows."
                                            TextWrapping="Wrap"
                                            Style="{StaticResource CaptionText}" />
+                                <TextBlock x:Name="DefaultRenderEndpointText"
+                                           Text="Endpoint padrão do Windows: ainda não observado."
+                                           TextWrapping="Wrap"
+                                           Style="{StaticResource CaptionText}" />
+                                <TextBlock Text="Isso é uma observação do que o Windows expõe: endpoint ativo ou padrão não indica atividade de sinal nem audibilidade. Este aplicativo não mede nível de áudio nem captura loopback."
+                                           TextWrapping="Wrap"
+                                           Style="{StaticResource CaptionText}" />
+                                <Expander Header="Checklist de solução de problemas do A2DP"
+                                          HorizontalAlignment="Stretch"
+                                          HorizontalContentAlignment="Stretch">
+                                    <StackPanel Spacing="6">
+                                        <TextBlock Text="1. Confirme na lista que o telefone aparece conectado e emparelhado." TextWrapping="Wrap" Style="{StaticResource CaptionText}" />
+                                        <TextBlock Text="2. Confirme que a lista de endpoints de saída mostra o headset como padrão do Windows." TextWrapping="Wrap" Style="{StaticResource CaptionText}" />
+                                        <TextBlock Text="3. Ative o áudio de mídia na aba Áudio e aguarde o alvo A2DP ser confirmado." TextWrapping="Wrap" Style="{StaticResource CaptionText}" />
+                                        <TextBlock Text="4. No telefone, escolha este computador como saída de mídia; a conexão aberta não garante som por si só." TextWrapping="Wrap" Style="{StaticResource CaptionText}" />
+                                        <TextBlock Text="5. Se o Windows recusar a conexão, use Logs e Diagnósticos para ver o HRESULT real e o estado do sink." TextWrapping="Wrap" Style="{StaticResource CaptionText}" />
+                                        <TextBlock Text="6. Sem som audível, o aplicativo não consegue provar atividade de áudio: verifique volume, mudo e o endpoint padrão no Windows." TextWrapping="Wrap" Style="{StaticResource CaptionText}" />
+                                    </StackPanel>
+                                </Expander>
 
                             </StackPanel>
                         </Border>
@@ -556,6 +617,36 @@
                                          AcceptsReturn="True"
                                          TextWrapping="Wrap"
                                          MinHeight="280"
+                                         FontSize="12"
+                                         FontFamily="Cascadia Mono" />
+
+                                <TextBlock Text="Histórico de bateria (sessão)" Style="{StaticResource SectionHeading}" />
+                                <TextBlock x:Name="BatteryHistorySummaryText"
+                                           Text="Histórico e alertas de bateria estão desativados (padrão)."
+                                           TextWrapping="Wrap"
+                                           Style="{StaticResource CaptionText}" />
+                                <TextBox x:Name="BatteryHistoryText"
+                                         Text="Desativado."
+                                         IsReadOnly="True"
+                                         AcceptsReturn="True"
+                                         TextWrapping="NoWrap"
+                                         MinHeight="90"
+                                         MaxHeight="160"
+                                         FontSize="12"
+                                         FontFamily="Cascadia Mono" />
+
+                                <TextBlock Text="Linha do tempo da sessão" Style="{StaticResource SectionHeading}" />
+                                <TextBlock x:Name="TimelineSummaryText"
+                                           Text="Linha do tempo da sessão: nenhum evento observado."
+                                           TextWrapping="Wrap"
+                                           Style="{StaticResource CaptionText}" />
+                                <TextBox x:Name="TimelineText"
+                                         Text="Nenhum evento desta sessão para este dispositivo."
+                                         IsReadOnly="True"
+                                         AcceptsReturn="True"
+                                         TextWrapping="NoWrap"
+                                         MinHeight="120"
+                                         MaxHeight="220"
                                          FontSize="12"
                                          FontFamily="Cascadia Mono" />
                             </StackPanel>

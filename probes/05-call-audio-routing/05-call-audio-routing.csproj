@@ -7,7 +7,7 @@
     <SupportedOSPlatformVersion>10.0.22621.0</SupportedOSPlatformVersion>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="NAudio" Version="2.2.1" />
+    <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
     <ProjectReference Include="../Common/BTHaven.Probes.Common.csproj" />
   </ItemGroup>
 </Project>

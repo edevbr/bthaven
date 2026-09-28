@@ -71,3 +71,9 @@ jobs:
 
       - name: Test BTHaven.IntegrationTests (hardware-free)
         run: dotnet test tests/BTHaven.IntegrationTests/BTHaven.IntegrationTests.csproj -c Release --no-restore --filter "$env:HARDWARE_TRAIT_FILTER" --verbosity normal
+
+      # Syntax-only verification of the installer/packaging scripts. Never installs
+      # packages and never touches certificate stores (see the script header).
+      - name: Check packaging safety
+        shell: pwsh
+        run: ./build/check-packaging-safety.ps1

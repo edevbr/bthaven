@@ -1,23 +1,33 @@
 using System.Collections;
 using System.Diagnostics;
+using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using BTHaven.Core.Settings;
 
 namespace BTHaven.Windows.Diagnostics;
 
 /// <summary>
 /// Durable local JSONL diagnostics. Events are flushed before the call returns so a crash or
-/// Bluetooth service restart leaves an actionable trail. Raw audio is never logged.
-/// Local files retain raw device identities; only redacted reads and diagnostics exports pseudonymize them.
+/// Bluetooth service restart leaves an actionable trail. The write of a shared log file is
+/// serialized with other app instances by a named mutex; when that gate cannot be acquired the
+/// event is only published to <see cref="System.Diagnostics.Trace"/> and the durable write is
+/// skipped, so the shared file is never appended or pruned without owning the gate. Retention keeps
+/// the newest files according to the shared setting file in the log directory, so every instance
+/// prunes with the value the user chose. Raw audio is never logged. Local files retain raw device identities; only redacted reads and diagnostics
+/// exports pseudonymize them.
 /// </summary>
 public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
 {
     private const string SchemaVersion = "3";
     private const long MaxFileBytes = 10 * 1024 * 1024;
-    private const int MaxRetainedFiles = 40;
+    /// <summary>File shared by every writer that keeps the newest files; the value is re-read at prune time.</summary>
+    internal const string RetentionFileName = "retention.json";
+    private const int FileGateTimeoutMilliseconds = 5_000;
     private static readonly UTF8Encoding Utf8NoBom = new(false);
     private static readonly Regex SecretAssignment = new(
         @"(?i)(password|passwd|token|secret|authorization|cookie|private[_ -]?key|connection[_ -]?string)\s*[:=]\s*[^\s,;]+",
@@ -32,6 +42,11 @@ public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
 
     private readonly object sync = new();
     private readonly string logDirectory;
+    // Criado uma unica vez, de forma thread-safe. A criacao nunca espera pelo mutex: a espera
+    // fica em AcquireFileGate, fora de qualquer lock, para uma escrita concorrente nao segurar a
+    // secao critica enquanto aguarda outra instancia. Uma criacao que falha fica memorizada como
+    // null (nao ha flag separada a manter coerente).
+    private readonly Lazy<Mutex?> fileGate;
     private readonly string sessionId = Guid.NewGuid().ToString("N");
     private long sequence;
     private string? lastWrittenPath;
@@ -42,6 +57,7 @@ public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "BTHaven",
             "Logs");
+        fileGate = new Lazy<Mutex?>(CreateFileGate, LazyThreadSafetyMode.ExecutionAndPublication);
 
         try
         {
@@ -63,6 +79,101 @@ public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
     }
 
     public string LogDirectory => logDirectory;
+
+    /// <summary>
+    /// Tempo maximo que uma escrita espera pelo gate de outra instancia; passado isso ela vai
+    /// apenas para o Trace. Ajustavel para um teste exercitar o caminho sem esperar os 5 s.
+    /// </summary>
+    internal TimeSpan FileGateTimeout { get; init; } = TimeSpan.FromMilliseconds(FileGateTimeoutMilliseconds);
+
+    /// <summary>
+    /// Quantos arquivos de log a retencao mantem. O valor e lido do arquivo compartilhado do
+    /// diretorio de log a cada poda, entao uma instancia ja em execucao nunca poda com um limite
+    /// antigo depois que o usuario mudou a opcao em outra janela.
+    /// </summary>
+    public int RetentionFileLimit => ReadRetentionFileLimit();
+
+    /// <summary>
+    /// Persiste o limite no arquivo compartilhado do diretorio de log (fonte unica para todas as
+    /// instancias) e devolve false quando o gate nao pode ser adquirido, para a UI nao afirmar que
+    /// salvou algo que nao foi gravado.
+    /// </summary>
+    public bool TrySaveRetentionFileLimit(int maxFiles)
+    {
+        var limit = AppSettingsPolicy.ClampRetentionFileLimit(maxFiles);
+        using var gate = AcquireFileGate();
+        if (gate is null)
+        {
+            return false;
+        }
+
+        lock (sync)
+        {
+            var path = Path.Combine(logDirectory, RetentionFileName);
+            var tempPath = $"{path}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                Directory.CreateDirectory(logDirectory);
+                var payload = new JsonObject
+                {
+                    ["schemaVersion"] = 1,
+                    ["maxFiles"] = limit,
+                };
+                using (var stream = new FileStream(
+                    tempPath,
+                    FileMode.CreateNew,
+                    FileAccess.Write,
+                    FileShare.None,
+                    bufferSize: 512,
+                    options: FileOptions.WriteThrough))
+                using (var writer = new StreamWriter(stream, Utf8NoBom))
+                {
+                    writer.Write(payload.ToJsonString(JsonOptions));
+                    writer.Flush();
+                    stream.Flush(flushToDisk: true);
+                }
+
+                // Substituicao atomica: um leitor nunca ve um ajuste pela metade, e uma queda no
+                // meio da gravacao deixa apenas o temporario, que o finally limpa.
+                File.Move(tempPath, path, overwrite: true);
+                return true;
+            }
+            catch (Exception exception)
+            {
+                System.Diagnostics.Trace.WriteLine($"BTHaven diagnostic logger retention setting write failed: {exception}");
+                return false;
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(tempPath))
+                    {
+                        File.Delete(tempPath);
+                    }
+                }
+                catch (Exception exception)
+                {
+                    System.Diagnostics.Trace.WriteLine($"BTHaven diagnostic logger retention setting cleanup failed: {exception}");
+                }
+            }
+        }
+    }
+
+    /// <summary>Aplica o limite compartilhado agora, em vez de esperar o proximo rollover.</summary>
+    public void EnforceRetention()
+    {
+        using var gate = AcquireFileGate();
+        if (gate is null)
+        {
+            return;
+        }
+
+        lock (sync)
+        {
+            PruneOldFiles();
+        }
+    }
 
     public string? CurrentLogPath
     {
@@ -117,57 +228,177 @@ public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
         }
 
         var pseudonyms = redactSensitive ? new DiagnosticPseudonymMap() : null;
-        var lines = new Queue<string>(Math.Min(maxLines, 10_000));
+        // A janela pedida vive no fim das geracoes mais novas, entao a leitura comeca pela mais
+        // nova e para assim que a janela esta cheia: abrir sempre todas as geracoes custaria ate
+        // ~40 x 10 MiB por leitura para devolver as ultimas linhas.
+        var newestFirst = new List<string>(Math.Min(maxLines, 10_000));
         try
         {
-            var files = Directory.EnumerateFiles(logDirectory, "bthaven-*.jsonl")
-                .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
-                .ToArray();
-
-            foreach (var path in files)
+            foreach (var path in EnumerateLogFilesNewestFirst(logDirectory))
             {
-                using var stream = new FileStream(
-                    path,
-                    FileMode.Open,
-                    FileAccess.Read,
-                    FileShare.ReadWrite | FileShare.Delete,
-                    bufferSize: 4096,
-                    options: FileOptions.SequentialScan);
-                using var reader = new StreamReader(stream, Utf8NoBom, detectEncodingFromByteOrderMarks: true);
-                while (reader.ReadLine() is { } line)
+                if (newestFirst.Count >= maxLines)
                 {
-                    if (string.IsNullOrWhiteSpace(line))
-                    {
-                        continue;
-                    }
+                    break;
+                }
 
-                    lines.Enqueue(pseudonyms is not null ? RedactJsonLine(line, pseudonyms.Redact) : line);
-                    while (lines.Count > maxLines)
-                    {
-                        lines.Dequeue();
-                    }
+                try
+                {
+                    AppendNewestLines(path, maxLines - newestFirst.Count, newestFirst);
+                }
+                catch (Exception exception)
+                {
+                    // A retencao (ou outra instancia) pode apagar a geracao entre a enumeracao e a
+                    // leitura: pular o arquivo que sumiu e melhor que perder a janela inteira.
+                    System.Diagnostics.Trace.WriteLine($"BTHaven diagnostic logger read failed for {path}: {exception}");
                 }
             }
         }
         catch (Exception exception)
         {
-            var fallback = JsonSerializer.Serialize(new
-            {
-                schemaVersion = SchemaVersion,
-                timestampUtc = DateTimeOffset.UtcNow.ToString("O"),
-                @event = "Logging.ReadRecentFailed",
-                level = "error",
-                data = new
-                {
-                    exceptionType = exception.GetType().FullName,
-                    hResult = $"0x{exception.HResult:X8}",
-                },
-            }, JsonOptions);
-            lines.Enqueue(fallback);
+            newestFirst.Insert(0, SerializeReadFailure(exception));
         }
 
-        return lines.ToArray();
+        // A falha de leitura e o evento mais novo; a sobra mais antiga sai da janela.
+        if (newestFirst.Count > maxLines)
+        {
+            newestFirst.RemoveRange(maxLines, newestFirst.Count - maxLines);
+        }
+
+        newestFirst.Reverse();
+        if (pseudonyms is null)
+        {
+            return newestFirst;
+        }
+
+        // A redacao roda em ordem cronologica sobre a janela escolhida: os pseudonimos saem na
+        // ordem em que os eventos aparecem (como antes) e as linhas descartadas nao pagam a
+        // desserializacao.
+        for (var index = 0; index < newestFirst.Count; index++)
+        {
+            newestFirst[index] = RedactJsonLine(newestFirst[index], pseudonyms.Redact);
+        }
+
+        return newestFirst;
     }
+
+    // Le um arquivo em ordem cronologica e acrescenta ao destino apenas as suas linhas mais
+    // novas, em ordem invertida. Como as geracoes sao percorridas da mais nova para a mais
+    // antiga, toda linha descartada aqui e mais antiga que a pior linha ja coletada.
+    private static void AppendNewestLines(string path, int limit, List<string> destination)
+    {
+        if (limit <= 0)
+        {
+            return;
+        }
+
+        var tail = new Queue<string>(Math.Min(limit, 4096));
+        using var stream = new FileStream(
+            path,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete,
+            bufferSize: 4096,
+            options: FileOptions.SequentialScan);
+        using var reader = new StreamReader(stream, Utf8NoBom, detectEncodingFromByteOrderMarks: true);
+        while (reader.ReadLine() is { } line)
+        {
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                continue;
+            }
+
+            tail.Enqueue(line);
+            while (tail.Count > limit)
+            {
+                tail.Dequeue();
+            }
+        }
+
+        var buffered = tail.ToArray();
+        for (var index = buffered.Length - 1; index >= 0; index--)
+        {
+            destination.Add(buffered[index]);
+        }
+    }
+
+    // Ordena as geracoes da mais nova para a mais antiga pela data e pela sequencia de rollover
+    // lidas do nome. Ordenar os caminhos como texto inverteria as geracoes do dia
+    // ("bthaven-20260901-01.jsonl" vem antes de "bthaven-20260901.jsonl" porque '-' < '.'), e a
+    // janela "mais recente" mostraria justamente as linhas antigas do dia.
+    private static IEnumerable<string> EnumerateLogFilesNewestFirst(string directory) =>
+        Directory.EnumerateFiles(directory, "bthaven-*.jsonl")
+            .Select(path => (Path: path, Generation: DescribeGeneration(path)))
+            .OrderByDescending(entry => entry.Generation.Date)
+            .ThenByDescending(entry => entry.Generation.Sequence)
+            .ThenByDescending(entry => entry.Generation.LastWriteUtc)
+            .ThenByDescending(entry => entry.Path, StringComparer.OrdinalIgnoreCase)
+            .Select(entry => entry.Path);
+
+    // bthaven-YYYYMMDD.jsonl (base, a primeira geracao do dia) | bthaven-YYYYMMDD-NN.jsonl
+    // (rollover) | bthaven-YYYYMMDD-HHmmssfff.jsonl (fallback depois de 99 rollovers).
+    private static readonly Regex LogFileName = new(
+        @"^bthaven-(?<date>\d{8})(?:-(?<suffix>\d{2}|\d{9}))?\.jsonl$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    // Fica acima de qualquer sequencia de rollover (NN, ate 99) do mesmo dia.
+    private const long TimestampFallbackSequenceBase = 1_000_000_000;
+
+    private static LogGeneration DescribeGeneration(string path)
+    {
+        DateTime lastWriteUtc;
+        try
+        {
+            lastWriteUtc = File.GetLastWriteTimeUtc(path);
+        }
+        catch
+        {
+            // O mtime e apenas desempate: um arquivo ilegivel nao pode derrubar a ordenacao.
+            lastWriteUtc = DateTime.MinValue;
+        }
+
+        var match = LogFileName.Match(Path.GetFileName(path));
+        if (!match.Success
+            || !DateTime.TryParseExact(
+                match.Groups["date"].Value,
+                "yyyyMMdd",
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                out var date))
+        {
+            // Nome fora do padrao (arquivo de outra ferramenta/versao) fica antes das geracoes
+            // conhecidas: ele nunca deve esconder a ultima linha conhecida.
+            return new LogGeneration(DateTime.MinValue, 0, lastWriteUtc);
+        }
+
+        if (!match.Groups["suffix"].Success)
+        {
+            return new LogGeneration(date, 0, lastWriteUtc);
+        }
+
+        var suffix = match.Groups["suffix"].Value;
+        return suffix.Length == 2
+            ? new LogGeneration(date, long.Parse(suffix, CultureInfo.InvariantCulture), lastWriteUtc)
+            : new LogGeneration(
+                date,
+                TimestampFallbackSequenceBase + long.Parse(suffix, CultureInfo.InvariantCulture),
+                lastWriteUtc);
+    }
+
+    private readonly record struct LogGeneration(DateTime Date, long Sequence, DateTime LastWriteUtc);
+
+    private static string SerializeReadFailure(Exception exception) =>
+        JsonSerializer.Serialize(new
+        {
+            schemaVersion = SchemaVersion,
+            timestampUtc = DateTimeOffset.UtcNow.ToString("O"),
+            @event = "Logging.ReadRecentFailed",
+            level = "error",
+            data = new
+            {
+                exceptionType = exception.GetType().FullName,
+                hResult = $"0x{exception.HResult:X8}",
+            },
+        }, JsonOptions);
 
     public void Flush()
     {
@@ -242,6 +473,19 @@ public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
 
         try
         {
+            // O diretorio e compartilhado entre instancias do app (o WinUI abre varias por
+            // padrao): o mutex nomeado serializa escolher o arquivo, anexar e podar entre
+            // processos, para duas instancias nao escolherem a mesma geracao de rollover, nao
+            // entrelacarem linhas e nao apagarem o arquivo que a outra esta anexando. Sem a
+            // posse do gate a escrita duravel e pulada em vez de reintroduzir essa colisao: o
+            // evento ainda sai no Trace e a operacao observada nao falha.
+            using var gate = AcquireFileGate();
+            if (gate is null)
+            {
+                System.Diagnostics.Trace.WriteLine(line);
+                return;
+            }
+
             lock (sync)
             {
                 Directory.CreateDirectory(logDirectory);
@@ -275,6 +519,77 @@ public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
         System.Diagnostics.Trace.WriteLine(line);
     }
 
+    // O nome deriva do diretorio: instancias do mesmo app calculam o mesmo nome, e diretorios
+    // diferentes (loggers de teste, por exemplo) nao se bloqueiam. Sem prefixo de namespace, o
+    // nome vive na sessao, que e o escopo em que as instancias compartilham o arquivo.
+    internal static string FileGateName(string logDirectory) =>
+        "BTHaven.Diagnostics.Write."
+        + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(logDirectory)))[..32];
+
+    private Mutex? CreateFileGate()
+    {
+        try
+        {
+            return new Mutex(initiallyOwned: false, FileGateName(logDirectory));
+        }
+        catch (Exception exception)
+        {
+            // Logging nunca pode falhar por causa do lock: sem o gate as escritas seguem apenas
+            // para o Trace (ver Write), nunca para o arquivo compartilhado.
+            System.Diagnostics.Trace.WriteLine($"BTHaven diagnostic logger could not open the cross-process write gate: {exception}");
+            return null;
+        }
+    }
+
+    // Retorna a posse do mutex ou null quando ela nao esta disponivel. Nao ha espera sob lock:
+    // a criacao do handle e feita uma vez pelo Lazy e a espera acontece so aqui.
+    private IDisposable? AcquireFileGate()
+    {
+        var gate = fileGate.Value;
+        if (gate is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            if (!gate.WaitOne(FileGateTimeout))
+            {
+                System.Diagnostics.Trace.WriteLine("BTHaven diagnostic logger write gate timed out; keeping the shared log untouched");
+                return null;
+            }
+
+            return new GateLease(gate);
+        }
+        catch (AbandonedMutexException)
+        {
+            // A instancia que segurava o mutex morreu: a posse passou para nos.
+            return new GateLease(gate);
+        }
+        catch (Exception exception)
+        {
+            System.Diagnostics.Trace.WriteLine($"BTHaven diagnostic logger write gate failed: {exception}");
+            return null;
+        }
+    }
+
+    // Solta o mutex (o objeto fica vivo junto com o logger, em vez de ser descartado a cada
+    // escrita) e mantem a posse dentro da thread que a adquiriu.
+    private sealed class GateLease(Mutex gate) : IDisposable
+    {
+        public void Dispose()
+        {
+            try
+            {
+                gate.ReleaseMutex();
+            }
+            catch (Exception exception)
+            {
+                System.Diagnostics.Trace.WriteLine($"BTHaven diagnostic logger write gate release failed: {exception}");
+            }
+        }
+    }
+
     private string GetWritablePath(DateTime utcNow)
     {
         Directory.CreateDirectory(logDirectory);
@@ -301,9 +616,10 @@ public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
     {
         try
         {
+            var limit = ReadRetentionFileLimit();
             var oldFiles = Directory.EnumerateFiles(logDirectory, "bthaven-*.jsonl")
                 .OrderByDescending(path => File.GetLastWriteTimeUtc(path))
-                .Skip(MaxRetainedFiles)
+                .Skip(limit)
                 .ToArray();
             foreach (var oldFile in oldFiles)
             {
@@ -313,6 +629,33 @@ public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
         catch
         {
             // Logging must never fail the operation it is observing.
+        }
+    }
+
+    // Le sempre do arquivo compartilhado, sem cache: o limite pertence ao diretorio de log, nao ao
+    // processo, entao outra instancia ja em execucao passa a podar com o valor novo.
+    private int ReadRetentionFileLimit()
+    {
+        try
+        {
+            var path = Path.Combine(logDirectory, RetentionFileName);
+            if (!File.Exists(path))
+            {
+                return AppSettingsPolicy.DefaultRetentionFileLimit;
+            }
+
+            var node = JsonNode.Parse(File.ReadAllText(path, Utf8NoBom));
+            return node is JsonObject jsonObject
+                && jsonObject["maxFiles"] is JsonValue value
+                && value.TryGetValue<int>(out var maxFiles)
+                    ? AppSettingsPolicy.ClampRetentionFileLimit(maxFiles)
+                    : AppSettingsPolicy.DefaultRetentionFileLimit;
+        }
+        catch (Exception exception)
+        {
+            // Um arquivo de ajuste ilegivel nao pode mudar a retencao nem falhar a poda.
+            System.Diagnostics.Trace.WriteLine($"BTHaven diagnostic logger retention setting read failed: {exception}");
+            return AppSettingsPolicy.DefaultRetentionFileLimit;
         }
     }
 

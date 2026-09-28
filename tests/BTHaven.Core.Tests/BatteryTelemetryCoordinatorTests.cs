@@ -275,6 +275,38 @@ public sealed class BatteryTelemetryCoordinatorTests
         Confidence = BatteryConfidence.High,
     };
 
+    [Fact]
+    public async Task A_captured_changed_entry_keeps_its_reading_after_a_newer_refresh_started()
+    {
+        var service = new ControlledBatteryService();
+        var coordinator = new BatteryTelemetryCoordinator(service, maxConcurrency: 1);
+        var observed = new List<BatteryTelemetryEntry>();
+        coordinator.Changed += (_, args) => observed.Add(args.Entry);
+
+        var first = coordinator.RefreshAsync([Device("device-1")], priorityDeviceId: null);
+        await service.WaitForStartsAsync(1);
+        // Completa apenas a primeira chamada: a proxima atualizacao fica pendente de proposito.
+        service.Complete("device-1", occurrence: 0, Available(42));
+        await first;
+
+        var captured = Assert.Single(observed, entry => entry.Status == BatteryTelemetryStatus.Available);
+        Assert.Equal(42, captured.Current!.Percentage);
+
+        // Uma atualizacao mais nova comeca antes de o consumidor drenar o callback: o estado do
+        // coordenador passa a Loading, mas a publicacao capturada continua sendo a leitura real -
+        // e por isso que o consumidor registra o payload do evento, nao o estado mais novo.
+        var second = coordinator.RefreshAsync([Device("device-1")], priorityDeviceId: null);
+        await service.WaitForStartsAsync(2);
+
+        Assert.True(coordinator.TryGet("device-1", out var latest));
+        Assert.Equal(BatteryTelemetryStatus.Loading, latest.Status);
+        Assert.Equal(BatteryTelemetryStatus.Available, captured.Status);
+        Assert.Equal(42, captured.Current!.Percentage);
+
+        service.Complete("device-1", occurrence: 1, Available(42));
+        await second;
+    }
+
     private sealed class ControlledBatteryService : IBatteryService
     {
         private readonly object gate = new();

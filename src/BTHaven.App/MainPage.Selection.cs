@@ -1,22 +1,14 @@
 using BTHaven.Core.Devices;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Windows.Storage;
 
 namespace BTHaven_App;
 
 public sealed partial class MainPage
 {
-    private const string PreferredDeviceIdSettingKey = "PreferredBluetoothDeviceId";
     private bool isReconcilingSelection;
     private long selectionEpoch;
     private string? preferredDeviceId;
-
-    private static string? LoadPreferredDeviceId() =>
-        ApplicationData.Current.LocalSettings.Values[PreferredDeviceIdSettingKey] as string;
-
-    private static void SavePreferredDeviceId(string deviceId) =>
-        ApplicationData.Current.LocalSettings.Values[PreferredDeviceIdSettingKey] = deviceId;
 
     private void RefreshRows()
     {
@@ -26,20 +18,22 @@ public sealed partial class MainPage
         logger.Debug("App.Rows.Refreshed", new Dictionary<string, object?>
         {
             ["filter"] = GetSelectedFilter().ToString(),
-            ["visibleCount"] = visible.Length,
+            ["visibleCount"] = visible.Count,
             ["knownCount"] = devices.Count,
         });
     }
 
-    private BluetoothDeviceModel[] GetVisibleDevices()
+    private IReadOnlyList<BluetoothDeviceModel> GetVisibleDevices()
     {
         var filter = GetSelectedFilter();
-        return devices.Values
-            .Where(device => BluetoothDeviceFilterMatcher.Matches(device, filter))
-            .OrderByDescending(device => device.IsConnected)
-            .ThenBy(device => device.Name, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(device => device.Id, StringComparer.OrdinalIgnoreCase)
-            .ToArray();
+        // Uma unica materializacao: a busca local (nome, apelido, id, endereco e container) e a
+        // ordenacao determinista com fixados primeiro acontecem na mesma passagem; identidade e
+        // correlacao seguem no id real.
+        return BluetoothDeviceSearch.Order(
+            devices.Values
+                .Where(device => BluetoothDeviceFilterMatcher.Matches(device, filter))
+                .Where(device => BluetoothDeviceSearch.Matches(device, PreferenceFor(device.Id), searchQuery)),
+            devicePreferences);
     }
 
     private void ReconcileRowsAndSelection(IReadOnlyList<BluetoothDeviceModel> visible)
@@ -79,62 +73,55 @@ public sealed partial class MainPage
 
     private void SynchronizeRows(IReadOnlyList<BluetoothDeviceModel> visible)
     {
-        suppressMediaToggleEvents = true;
-        try
+        var existing = new Dictionary<string, DeviceRowViewModel>(StringComparer.OrdinalIgnoreCase);
+        foreach (var row in Rows)
         {
-            var existing = new Dictionary<string, DeviceRowViewModel>(StringComparer.OrdinalIgnoreCase);
-            foreach (var row in Rows)
+            existing[row.Id] = row;
+        }
+
+        var ordered = new DeviceRowViewModel[visible.Count];
+        for (var index = 0; index < visible.Count; index++)
+        {
+            var device = visible[index];
+            if (!existing.Remove(device.Id, out var row))
             {
-                existing[row.Id] = row;
+                row = new DeviceRowViewModel(device, preference: PreferenceFor(device.Id));
             }
 
-            var ordered = new DeviceRowViewModel[visible.Count];
-            for (var index = 0; index < visible.Count; index++)
+            row.Update(
+                device,
+                batteryTelemetry.TryGet(device.Id, out var telemetry) ? telemetry : null,
+                SameId(media.ActiveDeviceId, device.Id),
+                PreferenceFor(device.Id));
+            ordered[index] = row;
+        }
+
+        var retained = new HashSet<DeviceRowViewModel>(ordered);
+        for (var index = Rows.Count - 1; index >= 0; index--)
+        {
+            if (!retained.Contains(Rows[index]))
             {
-                var device = visible[index];
-                if (!existing.Remove(device.Id, out var row))
-                {
-                    row = new DeviceRowViewModel(device);
-                }
-
-                row.Update(
-                    device,
-                    batteryTelemetry.TryGet(device.Id, out var telemetry) ? telemetry : null,
-                    SameId(media.ActiveDeviceId, device.Id));
-                ordered[index] = row;
-            }
-
-            var retained = new HashSet<DeviceRowViewModel>(ordered);
-            for (var index = Rows.Count - 1; index >= 0; index--)
-            {
-                if (!retained.Contains(Rows[index]))
-                {
-                    Rows.RemoveAt(index);
-                }
-            }
-
-            for (var index = 0; index < ordered.Length; index++)
-            {
-                var row = ordered[index];
-                if (index < Rows.Count && ReferenceEquals(Rows[index], row))
-                {
-                    continue;
-                }
-
-                var currentIndex = Rows.IndexOf(row);
-                if (currentIndex < 0)
-                {
-                    Rows.Insert(index, row);
-                }
-                else
-                {
-                    Rows.Move(currentIndex, index);
-                }
+                Rows.RemoveAt(index);
             }
         }
-        finally
+
+        for (var index = 0; index < ordered.Length; index++)
         {
-            suppressMediaToggleEvents = false;
+            var row = ordered[index];
+            if (index < Rows.Count && ReferenceEquals(Rows[index], row))
+            {
+                continue;
+            }
+
+            var currentIndex = Rows.IndexOf(row);
+            if (currentIndex < 0)
+            {
+                Rows.Insert(index, row);
+            }
+            else
+            {
+                Rows.Move(currentIndex, index);
+            }
         }
 
         DeviceCountText.Text = visible.Count == 1 ? "1 dispositivo" : $"{visible.Count} dispositivos";
@@ -150,6 +137,7 @@ public sealed partial class MainPage
     private void ResetSelectedCapabilities()
     {
         selectedA2dpDeviceId = null;
+        a2dpMatchCount = -1;
         selectedHfpTransportId = null;
         MediaAudioButton.IsEnabled = false;
         MediaAudioButton.Content = "Consultando alvo A2DP...";
@@ -182,6 +170,8 @@ public sealed partial class MainPage
 
         selectedInspection = null;
         ResetSelectedCapabilities();
+        // A selecao mudou: o resultado explicito do HFP era do dispositivo anterior.
+        ClearHfpOutcome();
         logger.Info("App.Device.Selected", new Dictionary<string, object?>
         {
             ["deviceId"] = device.Id,
@@ -192,6 +182,7 @@ public sealed partial class MainPage
             ["present"] = device.IsPresent,
         });
         RenderSelection(device);
+        RestoreReconnectPreference(device);
         RefreshBatteryTelemetryForSelection(device, selectionEpoch);
         _ = RefreshSelectedDeviceCapabilitiesAsync(device.Id, selectionEpoch);
     }

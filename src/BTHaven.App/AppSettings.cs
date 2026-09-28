@@ -1,0 +1,46 @@
+using BTHaven.Core.Devices;
+using BTHaven.Core.Settings;
+using Windows.Storage;
+
+namespace BTHaven_App;
+
+/// <summary>
+/// Ajustes locais do app. Tudo aqui e leitura/escrita direta do LocalSettings, sem cache: o
+/// comportamento de fechamento e lido na hora de fechar a janela e o opt-in de bateria na hora de
+/// usar, para uma janela que ja estava aberta nao decidir com um valor antigo. As preferencias de
+/// dispositivo (fixar/favorito/apelido/reconectar) usam uma unica chave com o livro serializado,
+/// que nunca e enviado para logs nem para o export de diagnosticos.
+/// </summary>
+internal static class AppSettings
+{
+    private const string PreferredDeviceIdKey = "PreferredBluetoothDeviceId";
+    private const string CloseBehaviorKey = "AppCloseBehavior";
+    private const string BatteryHistoryKey = "BatteryHistoryEnabled";
+    private const string DevicePreferencesKey = "BluetoothDevicePreferences";
+
+    private static ApplicationDataContainer Settings => ApplicationData.Current.LocalSettings;
+
+    private static string? ReadString(string key) => Settings.Values[key] as string;
+
+    private static void WriteString(string key, string value) => Settings.Values[key] = value;
+
+    public static string? ReadPreferredDeviceId() => ReadString(PreferredDeviceIdKey);
+
+    public static void WritePreferredDeviceId(string deviceId) => WriteString(PreferredDeviceIdKey, deviceId);
+
+    public static AppCloseBehavior ReadCloseBehavior() => AppSettingsPolicy.ParseCloseBehavior(ReadString(CloseBehaviorKey));
+
+    public static void WriteCloseBehavior(AppCloseBehavior behavior) =>
+        WriteString(CloseBehaviorKey, AppSettingsPolicy.FormatCloseBehavior(behavior));
+
+    public static bool ReadBatteryHistoryEnabled() => AppSettingsPolicy.ParseBatteryHistoryEnabled(ReadString(BatteryHistoryKey));
+
+    public static void WriteBatteryHistoryEnabled(bool enabled) =>
+        WriteString(BatteryHistoryKey, AppSettingsPolicy.FormatBatteryHistoryEnabled(enabled));
+
+    public static BluetoothDevicePreferenceBook ReadDevicePreferences() =>
+        BluetoothDevicePreferenceBook.Parse(ReadString(DevicePreferencesKey));
+
+    public static void WriteDevicePreferences(BluetoothDevicePreferenceBook preferences) =>
+        WriteString(DevicePreferencesKey, preferences.Serialize());
+}

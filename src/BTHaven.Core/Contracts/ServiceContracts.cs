@@ -10,6 +10,12 @@ public interface IBluetoothDeviceService
         BluetoothDeviceFilter filter = BluetoothDeviceFilter.Connected,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Observes device changes. The events are pulled from one shared queue, so a single consumer
+    /// is expected: two concurrent enumerators compete for the events (each change is delivered to
+    /// only one of them) instead of receiving a broadcast, and an enumerator that is finished or
+    /// faulted releases the reader for the next one, which resumes with whatever stayed queued.
+    /// </summary>
     IAsyncEnumerable<BluetoothDeviceChange> WatchAsync(
         CancellationToken cancellationToken = default);
 }

@@ -13,9 +13,19 @@ public sealed partial class MainPage
         var entry = e.Entry;
         if (!DispatcherQueue.TryEnqueue(() =>
             {
-                if (disposed
-                    || !devices.TryGetValue(entry.DeviceId, out var device)
-                    || !batteryTelemetry.TryGet(entry.DeviceId, out var latest))
+                if (disposed || !devices.TryGetValue(entry.DeviceId, out var device))
+                {
+                    return;
+                }
+
+                // Historico, alertas e linha do tempo consomem a publicacao capturada no evento:
+                // se uma atualizacao mais nova comecar antes de o dispatcher drenar este callback,
+                // reler o estado do coordenador apagaria a leitura real que originou o evento.
+                RecordBatteryObservation(entry);
+
+                // A linha e o painel usam a leitura mais nova disponivel, para nao mostrarem um
+                // valor que ja foi substituido.
+                if (!batteryTelemetry.TryGet(entry.DeviceId, out var latest))
                 {
                     return;
                 }
@@ -46,15 +56,7 @@ public sealed partial class MainPage
             return;
         }
 
-        suppressMediaToggleEvents = true;
-        try
-        {
-            row.Update(device, telemetry, SameId(media.ActiveDeviceId, device.Id));
-        }
-        finally
-        {
-            suppressMediaToggleEvents = false;
-        }
+        row.Update(device, telemetry, SameId(media.ActiveDeviceId, device.Id), PreferenceFor(device.Id));
     }
 
     private void RefreshVisibleBatteryTelemetry(bool onlyMissing = false)

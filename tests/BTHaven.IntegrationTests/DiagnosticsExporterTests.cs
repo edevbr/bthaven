@@ -452,6 +452,282 @@ public sealed class DiagnosticsExporterTests
         }
     }
 
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task Export_manifest_describes_contents_privacy_and_completeness_without_identities()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "bthaven-exporter-tests", Guid.NewGuid().ToString("N"));
+        var device = new BluetoothDeviceModel
+        {
+            Id = "private-device-identity",
+            Name = "Private Phone Name",
+            ContainerId = "private-container-identity",
+            Transport = BluetoothTransport.LowEnergy,
+            Category = BluetoothDeviceCategory.Smartphone,
+            Battery = new BTHaven.Core.Battery.BatteryState
+            {
+                Percentage = 70,
+                IsCharging = false,
+                Source = "Windows.Properties",
+            },
+        };
+        try
+        {
+            var logger = new TraceDiagnosticLogger(Path.Combine(root, "logs"));
+            logger.Info("Test.Manifest", new Dictionary<string, object?>
+            {
+                ["deviceId"] = device.Id,
+                ["name"] = device.Name,
+                ["status"] = "Connected",
+            });
+            var exporter = new DiagnosticsExporter(
+                new StubDeviceService([device]),
+                new StubEndpointService(),
+                logger,
+                new StubInspector(new BluetoothDeviceInspectionSnapshot
+                {
+                    DeviceId = device.Id,
+                    Name = device.Name,
+                    ContainerId = device.ContainerId,
+                }),
+                Path.Combine(root, "exports"));
+
+            var path = await exporter.ExportAsync();
+            try
+            {
+                using var archive = ZipFile.OpenRead(path);
+                Assert.NotNull(archive.GetEntry("manifest.json"));
+                var manifestText = await ReadEntryAsync(archive, "manifest.json");
+                foreach (var identity in new[] { device.Id, device.ContainerId!, device.Name })
+                {
+                    Assert.DoesNotContain(identity, manifestText, StringComparison.Ordinal);
+                }
+
+                using var manifest = JsonDocument.Parse(manifestText);
+                Assert.Equal("5", manifest.RootElement.GetProperty("schemaVersion").GetString());
+                var contents = manifest.RootElement.GetProperty("contents");
+                Assert.Equal(
+                    new[] { "diagnostics.json", "logs.jsonl", "README.txt", "manifest.json" },
+                    contents.EnumerateArray().Select(entry => entry.GetProperty("name").GetString()).ToArray());
+                Assert.Equal(
+                    Encoding.UTF8.GetByteCount(await ReadEntryAsync(archive, "diagnostics.json")),
+                    contents[0].GetProperty("bytes").GetInt32());
+
+                var privacy = manifest.RootElement.GetProperty("privacy");
+                Assert.Equal("export-scoped-random-pseudonyms", privacy.GetProperty("identifiers").GetString());
+                Assert.False(privacy.GetProperty("identityMapIncluded").GetBoolean());
+                Assert.Equal("redacted", privacy.GetProperty("names").GetString());
+                Assert.Equal("redacted", privacy.GetProperty("addresses").GetString());
+                var excluded = privacy.GetProperty("excluded").EnumerateArray().Select(entry => entry.GetString()!).ToArray();
+                Assert.NotEmpty(excluded);
+                // O manifesto nao pode negar o que o payload carrega: o snapshot de bateria entra,
+                // o historico opt-in/alertas/linha do tempo ficam de fora e nao ha upload.
+                Assert.Contains("battery history", string.Join(' ', excluded), StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain(excluded, entry => entry.Contains("telemetry", StringComparison.OrdinalIgnoreCase));
+                Assert.Contains("included", privacy.GetProperty("batteryDiagnostics").GetString()!, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("included", privacy.GetProperty("audioEndpoints").GetString()!, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("no automated upload path", privacy.GetProperty("upload").GetString()!, StringComparison.OrdinalIgnoreCase);
+
+                using var diagnostics = JsonDocument.Parse(await ReadEntryAsync(archive, "diagnostics.json"));
+                Assert.Equal("5", diagnostics.RootElement.GetProperty("schemaVersion").GetString());
+                // O payload inclui a leitura real de bateria e declara isso no mesmo lugar.
+                var exportedDevice = diagnostics.RootElement.GetProperty("devices")[0];
+                Assert.Equal(70, exportedDevice.GetProperty("batteryPercentage").GetInt32());
+                var payloadPrivacy = diagnostics.RootElement.GetProperty("privacy");
+                Assert.Equal("included", payloadPrivacy.GetProperty("batteryDiagnostics").GetString());
+                Assert.Equal("not-collected", payloadPrivacy.GetProperty("batteryHistory").GetString());
+                // A lista de endpoints entra; conteudo de audio nao - e o campo nomeia isso.
+                Assert.Equal("included", payloadPrivacy.GetProperty("audioEndpointInventory").GetString());
+                Assert.Equal("not-collected", payloadPrivacy.GetProperty("audioContent").GetString());
+                Assert.False(payloadPrivacy.TryGetProperty("audio", out _));
+                Assert.NotEqual("not-collected", payloadPrivacy.GetProperty("telemetry").GetString());
+
+                var readme = await ReadEntryAsync(archive, "README.txt");
+                Assert.Contains("battery diagnostic snapshot", readme, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("not included", readme, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("no automated upload path", readme, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("telemetry,", readme, StringComparison.OrdinalIgnoreCase);
+                var completeness = manifest.RootElement.GetProperty("completeness");
+                Assert.Equal(diagnostics.RootElement.GetProperty("devices").GetArrayLength(), completeness.GetProperty("deviceCount").GetInt32());
+                Assert.Equal(diagnostics.RootElement.GetProperty("inspections").GetArrayLength(), completeness.GetProperty("inspectionCount").GetInt32());
+                Assert.Equal(
+                    diagnostics.RootElement.GetProperty("audioEndpoints").GetArrayLength(),
+                    completeness.GetProperty("renderEndpointCount").GetInt32() + completeness.GetProperty("captureEndpointCount").GetInt32());
+                Assert.Equal(diagnostics.RootElement.GetProperty("errors").GetArrayLength(), completeness.GetProperty("errorCount").GetInt32());
+                Assert.Equal(5000, completeness.GetProperty("logLineLimit").GetInt32());
+                Assert.False(completeness.GetProperty("logsTruncated").GetBoolean());
+                Assert.NotEmpty(completeness.GetProperty("sections").EnumerateArray());
+                // A completude distingue falha de inventario observado e vazio.
+                Assert.Equal(
+                    diagnostics.RootElement.GetProperty("adapter").GetProperty("status").GetString(),
+                    completeness.GetProperty("adapterStatus").GetString());
+                Assert.Equal(
+                    diagnostics.RootElement.GetProperty("hfp").GetProperty("status").GetString(),
+                    completeness.GetProperty("hfpStatus").GetString());
+                Assert.Contains(completeness.GetProperty("adapterStatus").GetString(), new[] { "observed", "failed" });
+                Assert.Contains(completeness.GetProperty("hfpStatus").GetString(), new[] { "observed", "failed" });
+                // A redacao das notas precisa descrever o comportamento real (unknown/partial).
+                var notes = completeness.GetProperty("notes").EnumerateArray().Select(note => note.GetString()!).ToArray();
+                Assert.Contains(notes, note => note.Contains("unknown fields stay null", StringComparison.OrdinalIgnoreCase));
+                Assert.Contains(notes, note => note.Contains("partially successful", StringComparison.OrdinalIgnoreCase));
+                Assert.Contains(notes, note => note.Contains("included-record counts", StringComparison.OrdinalIgnoreCase));
+                Assert.Contains(notes, note => note.Contains("errors list", StringComparison.OrdinalIgnoreCase));
+                Assert.DoesNotContain(notes, note => note.Contains("stays empty instead of being omitted", StringComparison.OrdinalIgnoreCase));
+                Assert.DoesNotContain(notes, note => note.Contains("describe what was actually observed", StringComparison.OrdinalIgnoreCase));
+            }
+            finally
+            {
+                File.Delete(path);
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task Export_reports_log_truncation_exactly_at_the_line_limit()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "bthaven-exporter-tests", Guid.NewGuid().ToString("N"));
+        var logDirectory = Path.Combine(root, "logs");
+        try
+        {
+            var logger = new TraceDiagnosticLogger(logDirectory);
+            var logPath = logger.CurrentLogPath;
+            Assert.NotNull(logPath);
+            // A linha de sessao + 4.999 sinteticas = exatamente o limite de 5.000.
+            File.AppendAllLines(
+                logPath!,
+                Enumerable.Range(0, 4999).Select(index => JsonSerializer.Serialize(new
+                {
+                    schemaVersion = "3",
+                    @event = "Test.Fill",
+                    data = new { index },
+                })));
+            var exporter = new DiagnosticsExporter(
+                new StubDeviceService(),
+                new StubEndpointService(),
+                logger,
+                outputDirectory: Path.Combine(root, "exports"));
+
+            var exact = await exporter.ExportAsync();
+            try
+            {
+                using var manifest = await ReadManifestAsync(exact);
+                var completeness = manifest.RootElement.GetProperty("completeness");
+                Assert.Equal(5000, completeness.GetProperty("logLineCount").GetInt32());
+                Assert.False(completeness.GetProperty("logsTruncated").GetBoolean());
+            }
+            finally
+            {
+                File.Delete(exact);
+            }
+
+            File.AppendAllLines(logPath!, [JsonSerializer.Serialize(new { schemaVersion = "3", @event = "Test.Extra" })]);
+            var truncated = await exporter.ExportAsync();
+            try
+            {
+                using var manifest = await ReadManifestAsync(truncated);
+                var completeness = manifest.RootElement.GetProperty("completeness");
+                Assert.Equal(5000, completeness.GetProperty("logLineCount").GetInt32());
+                Assert.True(completeness.GetProperty("logsTruncated").GetBoolean());
+
+                // A janela exportada e a mais nova: a linha de sessao (a mais antiga) saiu.
+                using var archive = ZipFile.OpenRead(truncated);
+                var logs = await ReadEntryAsync(archive, "logs.jsonl");
+                Assert.DoesNotContain("Logging.SessionStarted", logs, StringComparison.Ordinal);
+                Assert.Contains("Test.Extra", logs, StringComparison.Ordinal);
+            }
+            finally
+            {
+                File.Delete(truncated);
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(4999, false)]
+    [InlineData(5000, false)]
+    [InlineData(5001, true)]
+    public void Log_window_reports_truncation_exactly_above_the_limit(int lineCount, bool expectedTruncated)
+    {
+        var lines = Enumerable.Range(0, lineCount).Select(index => $"line-{index}").ToArray();
+
+        var (window, truncated) = DiagnosticsExporter.SelectLogWindow(lines, 5000);
+
+        Assert.Equal(expectedTruncated, truncated);
+        Assert.Equal(Math.Min(lineCount, 5000), window.Count);
+        if (lineCount > 0)
+        {
+            Assert.Equal($"line-{lineCount - 1}", window[^1]);
+        }
+
+        if (expectedTruncated)
+        {
+            Assert.DoesNotContain("line-0", window);
+            Assert.Equal("line-1", window[0]);
+        }
+    }
+
+    [Fact]
+    public void Failed_adapter_and_hfp_observations_report_unknowns_not_negative_facts()
+    {
+        // Falha: nada foi observado, entao os valores sao desconhecidos (null) e o status diz isso.
+        using var adapterFailure = JsonDocument.Parse(JsonSerializer.Serialize(
+            DiagnosticsExporter.AdapterObservation(null, null, null, observed: false)));
+        var adapter = adapterFailure.RootElement;
+        Assert.Equal("failed", adapter.GetProperty("status").GetString());
+        Assert.Equal(JsonValueKind.Null, adapter.GetProperty("available").ValueKind);
+        Assert.Equal(JsonValueKind.Null, adapter.GetProperty("classicSupported").ValueKind);
+        Assert.Equal(JsonValueKind.Null, adapter.GetProperty("lowEnergySupported").ValueKind);
+
+        using var hfpFailure = JsonDocument.Parse(JsonSerializer.Serialize(
+            DiagnosticsExporter.HfpObservation(null, null, null, observed: false)));
+        var hfp = hfpFailure.RootElement;
+        Assert.Equal("failed", hfp.GetProperty("status").GetString());
+        Assert.Equal(JsonValueKind.Null, hfp.GetProperty("typePresent").ValueKind);
+        Assert.Equal(JsonValueKind.Null, hfp.GetProperty("transportDeviceCount").ValueKind);
+        Assert.Equal("not-invoked", hfp.GetProperty("transportOperations").GetString());
+
+        // Observado: um negativo real continua sendo negativo, e um tipo ausente nao inventa contagem.
+        using var observedAdapter = JsonDocument.Parse(JsonSerializer.Serialize(
+            DiagnosticsExporter.AdapterObservation(available: false, null, null, observed: true)));
+        Assert.Equal("observed", observedAdapter.RootElement.GetProperty("status").GetString());
+        Assert.False(observedAdapter.RootElement.GetProperty("available").GetBoolean());
+
+        using var absentType = JsonDocument.Parse(JsonSerializer.Serialize(
+            DiagnosticsExporter.HfpObservation(typePresent: false, contractPresent: false, transportDeviceCount: null, observed: true)));
+        Assert.Equal("observed", absentType.RootElement.GetProperty("status").GetString());
+        Assert.False(absentType.RootElement.GetProperty("typePresent").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, absentType.RootElement.GetProperty("transportDeviceCount").ValueKind);
+
+        // Observacao parcial: o tipo presente e preservado quando a enumeracao falha.
+        using var partial = JsonDocument.Parse(JsonSerializer.Serialize(
+            DiagnosticsExporter.HfpObservation(typePresent: true, contractPresent: true, transportDeviceCount: null, observed: false)));
+        Assert.Equal("failed", partial.RootElement.GetProperty("status").GetString());
+        Assert.True(partial.RootElement.GetProperty("typePresent").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, partial.RootElement.GetProperty("transportDeviceCount").ValueKind);
+    }
+
+    private static async Task<JsonDocument> ReadManifestAsync(string archivePath)
+    {
+        using var archive = ZipFile.OpenRead(archivePath);
+        return JsonDocument.Parse(await ReadEntryAsync(archive, "manifest.json"));
+    }
+
+    private static async Task<string> ReadEntryAsync(ZipArchive archive, string name)
+    {
+        using var reader = new StreamReader(archive.GetEntry(name)!.Open(), Encoding.UTF8);
+        return await reader.ReadToEndAsync();
+    }
+
     private sealed class StubInspector(BluetoothDeviceInspectionSnapshot snapshot) : IBluetoothDeviceInspector
     {
         public Task<BluetoothDeviceInspectionSnapshot> InspectAsync(

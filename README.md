@@ -2,11 +2,11 @@
 
 **A native Windows 11 Bluetooth device and audio hub: device inventory, battery state, A2DP media playback from a paired phone, and an evidence-gated investigation of HFP call audio.**
 
+[![CI](https://github.com/evandrodevbr/bthaven/actions/workflows/ci.yml/badge.svg)](https://github.com/evandrodevbr/bthaven/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-16a34a)](LICENSE)
 [![.NET](https://img.shields.io/badge/.NET-10.0-512bd4)](https://dotnet.microsoft.com/)
 [![Platform](https://img.shields.io/badge/platform-Windows%2011%20x64-0078d4)](docs/architecture.md)
 [![UI](https://img.shields.io/badge/UI-WinUI%203-0b6e99)](src/BTHaven.App/README.md)
-[![Phase 0](https://img.shields.io/badge/phase-0%20probes-6b7280)](docs/probe-results.md)
 
 <p align="center">
   <img src="assets/branding/bthaven-horizontal.svg" alt="BTHaven logo" width="620">
@@ -106,7 +106,7 @@ dotnet build src/BTHaven.Core/BTHaven.Core.csproj -c Release
 dotnet test  tests/BTHaven.Core.Tests/BTHaven.Core.Tests.csproj -c Release
 ```
 
-The current core suite contains 41 tests. A successful run reports no failures.
+These two commands are what the `core` job in CI runs on `ubuntu-latest`.
 
 ### 2. Build on Windows
 
@@ -120,7 +120,7 @@ dotnet test tests/BTHaven.IntegrationTests/BTHaven.IntegrationTests.csproj -c Re
   --filter "RequiresHardware!=Bluetooth&RequiresHardware!=Audio&RequiresHardware!=BluetoothAudio"
 ```
 
-The same commands work from Git Bash with its shell syntax. Running the application additionally requires the Windows App SDK runtime and the MSIX tooling that ships with the Windows SDK; see [Builds and deployment](#builds-and-deployment).
+The build and test commands in sections 1 and 2 were run on Windows 11 with SDK 10.0.401; the build is warning-free and the hardware-free tests pass. They need no Bluetooth device. Sections 3 and 4 launch the app or touch Bluetooth hardware and depend on the machine and paired devices. Running the application additionally requires the Windows App SDK runtime and the MSIX tooling that ships with the Windows SDK; see [Builds and deployment](#builds-and-deployment).
 
 ### 3. Run the WinUI app
 
@@ -240,32 +240,11 @@ tools/render_brand_assets.py  # regenerates the packaged PNG assets from the SVG
 
 ## Verification
 
-What exists:
+- `tests/BTHaven.Core.Tests`: xUnit unit tests over the domain core (battery provider chain, battery state, device model, projection and filtering, device identity, reconnect backoff).
+- `tests/BTHaven.IntegrationTests`: Windows service tests built on fakes (A2DP lifecycle, device manager grouping, diagnostics export and redaction, logger, battery decoding) plus live `DeviceWatcher`, WASAPI and A2DP checks. Tests tagged `RequiresHardware` are excluded from CI; positive Bluetooth media, battery and HFP results require selected hardware.
+- `probes/`: executable evidence for every restricted Windows path.
 
-- `tests/BTHaven.Core.Tests` — xUnit unit tests over the domain core (battery provider chain, battery state, device model, device projection/filtering, reconnect backoff).
-- `tests/BTHaven.IntegrationTests` — Windows service regression tests plus live `DeviceWatcher`, WASAPI and A2DP checks. Tests tagged `RequiresHardware` are excluded from CI; positive Bluetooth media, battery and HFP results require selected hardware.
-- `probes/` — executable evidence for every restricted Windows path.
-
-The latest local test counts are **41 Core tests and 91 hardware-free Integration tests**.
-
-The cross-platform core was also built and tested on Linux x64 with .NET SDK 10.0.401 in an earlier verification. That historical run predates the current test count.
-
-The Windows-targeted projects cannot be executed on Linux or macOS. With the .NET SDK on Linux they fail closed, which is the intended guard rail:
-
-```text
-dotnet build BTHaven.slnx -c Release -p:Platform=x64
-  -> error NETSDK1100: To build a project targeting Windows on this operating system,
-     set the EnableWindowsTargeting property to true.
-```
-
-Adding `-p:EnableWindowsTargeting=true` permitted a historical compile-only pass for the Windows adapters, integration tests and probes on Linux. `BTHaven.App` still failed because the WinUI 3 XAML compiler is a Windows binary:
-
-```text
-error : XamlCompiler output file ".../output.json" was not created. The XAML compiler may have crashed.
-XamlCompiler.exe: cannot execute binary file: Exec format error
-```
-
-Compile-only success is not runtime evidence. Enumerating a device, opening A2DP, or reading a battery percentage requires Windows and real hardware.
+The Windows-targeted projects cannot be built on Linux or macOS without `-p:EnableWindowsTargeting=true`, and `BTHaven.App` cannot be built there at all because the WinUI 3 XAML compiler is a Windows binary. Compiling is not runtime evidence: enumerating a device, opening A2DP or reading a battery percentage requires Windows and real hardware.
 
 ## Status and limitations
 
@@ -287,7 +266,8 @@ Known limitations:
 - HFP: the runtime type and `CallsPhoneContract` v5 exist and a concrete Bluetooth transport is enumerated, but `RequestAccessAsync()` returns `DeniedBySystem` and `RegisterApp()` raises `UnauthorizedAccessException` (`HRESULT 0x80070005`). The restricted `phoneLineTransportManagement` capability is deliberately not declared in the normal manifest, so the app stays installable and the UI reports the real denial. Generic HFP Hands-Free Unit support for arbitrary phones is not proven;
 - no AEC, noise suppression or AGC yet; the MVP prioritizes headsets over speakerphone;
 - no vendor-specific battery hacks, no Phone Link reverse engineering, no HCI injection, no unsigned or virtual audio driver;
-- probe results are machine- and device-dependent: a probe can prove an API path on one machine, not universal compatibility.
+- probe results are machine- and device-dependent: a probe can prove an API path on one machine, not universal compatibility;
+- device identity: a Bluetooth address is accepted only as exactly 12 hexadecimal digits (optional `:` or `-` separators). A malformed address falls back to the endpoint identity, so unrelated devices sharing the same malformed value stay separate. Container IDs take precedence.
 
 Raw probe and test output can contain device names, IDs, Bluetooth addresses, phone numbers and endpoint names. Redact those values before publishing logs in a public issue.
 
@@ -348,9 +328,3 @@ Contributions touching Windows Bluetooth roles, capabilities, audio transports, 
 ## License
 
 MIT. See [`LICENSE`](LICENSE).
-
-## Review validation (2026-09-30)
-
-Bluetooth address identity accepts exactly 12 hexadecimal digits, with optional colon or hyphen separators. Invalid address properties fall back to the endpoint identity, so unrelated devices with the same malformed property are kept separate. Container IDs retain precedence.
-
-The cross-platform Core suite passes 48 tests on Linux x64 with .NET SDK 10.0.401. Run `dotnet test tests/BTHaven.Core.Tests/BTHaven.Core.Tests.csproj -c Release`. This covers identity and domain logic; WinUI, Windows adapters, audio routing and Bluetooth hardware still require the Windows checks documented above.

@@ -107,41 +107,31 @@ internal static class WindowsBluetoothDeviceObservationFactory
             : capabilities;
     }
 
-    private static BluetoothDeviceCategory ParseCategory(string? text)
+    // Order matters: the first rule with a matching keyword wins.
+    private static readonly (string[] Keywords, BluetoothDeviceCategory Category)[] CategoryRules =
+    [
+        (["headphone", "headset", "earbud"], BluetoothDeviceCategory.Headphones),
+        (["speaker", "audio"], BluetoothDeviceCategory.Speaker),
+        (["smartphone", "phone", "mobile"], BluetoothDeviceCategory.Smartphone),
+        (["mouse"], BluetoothDeviceCategory.Mouse),
+        (["keyboard", "keypad"], BluetoothDeviceCategory.Keyboard),
+        (["controller", "gamepad"], BluetoothDeviceCategory.Controller),
+        (["peripheral"], BluetoothDeviceCategory.Peripheral),
+    ];
+
+    internal static BluetoothDeviceCategory ParseCategory(string? text)
     {
         if (string.IsNullOrWhiteSpace(text))
         {
             return BluetoothDeviceCategory.Unknown;
         }
 
-        var value = text.ToLowerInvariant();
-        if (value.Contains("headphone") || value.Contains("headset") || value.Contains("earbud"))
+        foreach (var (keywords, category) in CategoryRules)
         {
-            return BluetoothDeviceCategory.Headphones;
-        }
-        if (value.Contains("speaker") || value.Contains("audio"))
-        {
-            return BluetoothDeviceCategory.Speaker;
-        }
-        if (value.Contains("smartphone") || value.Contains("phone") || value.Contains("mobile"))
-        {
-            return BluetoothDeviceCategory.Smartphone;
-        }
-        if (value.Contains("mouse"))
-        {
-            return BluetoothDeviceCategory.Mouse;
-        }
-        if (value.Contains("keyboard") || value.Contains("keypad"))
-        {
-            return BluetoothDeviceCategory.Keyboard;
-        }
-        if (value.Contains("controller") || value.Contains("gamepad"))
-        {
-            return BluetoothDeviceCategory.Controller;
-        }
-        if (value.Contains("peripheral"))
-        {
-            return BluetoothDeviceCategory.Peripheral;
+            if (keywords.Any(keyword => text.Contains(keyword, StringComparison.OrdinalIgnoreCase)))
+            {
+                return category;
+            }
         }
 
         return BluetoothDeviceCategory.Unknown;

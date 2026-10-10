@@ -312,87 +312,104 @@ public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisp
 
     private void ApplyObservation(BluetoothDeviceObservation observation)
     {
-        BluetoothDeviceModel? before;
-        BluetoothDeviceModel? after;
-        BluetoothDeviceModel? oldGroupAfter = null;
-        BluetoothDeviceObservation effectiveObservation;
-        string? oldLogicalKey;
-        string newLogicalKey;
-
+        ObservationApplication applied;
         lock (sync)
         {
-            var endpointKey = EndpointKey(observation.Id, observation.Transport);
-            var hadEndpointBinding = endpointLogicalKeys.ContainsKey(endpointKey);
-            endpointObservations.TryGetValue(endpointKey, out var previous);
-            effectiveObservation = previous is null
-                ? observation
-                : RetainPreviousIdentityIfIncomplete(previous, observation);
-            oldLogicalKey = previous is null ? null : LogicalKey(previous);
-            var identityConflict = previous is not null
-                && HasReliableIdentity(previous)
-                && HasReliableIdentity(observation)
-                && !ReliableIdentityMatches(previous, observation);
-
-            if (identityConflict)
-            {
-                before = BuildModelLocked(oldLogicalKey!);
-                endpointObservations.Remove(endpointKey);
-                endpointLogicalKeys.Remove(endpointKey);
-                RemoveReliableBindingsIfUnused(oldLogicalKey!);
-                newLogicalKey = ResolveLogicalKey(effectiveObservation);
-            }
-            else
-            {
-                newLogicalKey = oldLogicalKey ?? ResolveLogicalKey(effectiveObservation);
-                before = BuildModelLocked(newLogicalKey);
-            }
-
-            endpointObservations[endpointKey] = effectiveObservation;
-            if (hadEndpointBinding || (previous is null && !HasReliableIdentity(effectiveObservation)))
-            {
-                endpointLogicalKeys[endpointKey] = newLogicalKey;
-            }
-
-            BindReliableIdentities(
-                effectiveObservation,
-                newLogicalKey,
-                previous is not null && !HasReliableIdentity(previous) && HasReliableIdentity(effectiveObservation));
-            after = BuildModelLocked(newLogicalKey);
-            if (oldLogicalKey is not null && !string.Equals(oldLogicalKey, newLogicalKey, StringComparison.OrdinalIgnoreCase))
-            {
-                oldGroupAfter = BuildModelLocked(oldLogicalKey);
-            }
+            applied = ApplyObservationLocked(observation);
         }
 
-        var logicalKeyChanged = oldLogicalKey is not null
-            && !string.Equals(oldLogicalKey, newLogicalKey, StringComparison.OrdinalIgnoreCase);
-        if (logicalKeyChanged)
+        if (applied.LogicalKeyChanged)
         {
-            PublishChange(before, oldGroupAfter);
-            PublishChange(null, after);
+            PublishChange(applied.Before, applied.OldGroupAfter);
+            PublishChange(null, applied.After);
         }
         else
         {
-            PublishChange(before, after);
+            PublishChange(applied.Before, applied.After);
         }
 
-        logger.Info(before is null ? "Bluetooth.Device.Added" : "Bluetooth.Device.Updated", new Dictionary<string, object?>
+        LogObservationApplied(applied);
+    }
+
+    private sealed record ObservationApplication(
+        BluetoothDeviceObservation Effective,
+        string NewLogicalKey,
+        BluetoothDeviceModel? Before,
+        BluetoothDeviceModel? After,
+        BluetoothDeviceModel? OldGroupAfter,
+        bool LogicalKeyChanged);
+
+    // Must be called with `sync` held.
+    private ObservationApplication ApplyObservationLocked(BluetoothDeviceObservation observation)
+    {
+        var endpointKey = EndpointKey(observation.Id, observation.Transport);
+        var hadEndpointBinding = endpointLogicalKeys.ContainsKey(endpointKey);
+        endpointObservations.TryGetValue(endpointKey, out var previous);
+        var effective = previous is null
+            ? observation
+            : RetainPreviousIdentityIfIncomplete(previous, observation);
+        var oldLogicalKey = previous is null ? null : LogicalKey(previous);
+
+        BluetoothDeviceModel? before;
+        string newLogicalKey;
+        if (previous is not null && IsIdentityConflict(previous, observation))
         {
-            ["deviceId"] = effectiveObservation.Id,
-            ["name"] = effectiveObservation.Name,
-            ["transport"] = effectiveObservation.Transport.ToString(),
-            ["isPaired"] = effectiveObservation.IsPaired,
-            ["isConnected"] = effectiveObservation.IsConnected,
-            ["isPresent"] = effectiveObservation.IsPresent,
-            ["address"] = effectiveObservation.Address,
-            ["containerId"] = effectiveObservation.ContainerId,
-            ["manufacturer"] = effectiveObservation.Manufacturer,
-            ["model"] = effectiveObservation.Model,
-            ["rssi"] = effectiveObservation.Rssi,
-            ["category"] = effectiveObservation.Category.ToString(),
-            ["categories"] = effectiveObservation.Categories,
-            ["capabilities"] = effectiveObservation.Capabilities.ToString(),
-            ["logicalKey"] = newLogicalKey,
+            before = BuildModelLocked(oldLogicalKey!);
+            endpointObservations.Remove(endpointKey);
+            endpointLogicalKeys.Remove(endpointKey);
+            RemoveReliableBindingsIfUnused(oldLogicalKey!);
+            newLogicalKey = ResolveLogicalKey(effective);
+        }
+        else
+        {
+            newLogicalKey = oldLogicalKey ?? ResolveLogicalKey(effective);
+            before = BuildModelLocked(newLogicalKey);
+        }
+
+        endpointObservations[endpointKey] = effective;
+        if (hadEndpointBinding || (previous is null && !HasReliableIdentity(effective)))
+        {
+            endpointLogicalKeys[endpointKey] = newLogicalKey;
+        }
+
+        BindReliableIdentities(
+            effective,
+            newLogicalKey,
+            previous is not null && !HasReliableIdentity(previous) && HasReliableIdentity(effective));
+        var after = BuildModelLocked(newLogicalKey);
+        var logicalKeyChanged = oldLogicalKey is not null
+            && !string.Equals(oldLogicalKey, newLogicalKey, StringComparison.OrdinalIgnoreCase);
+        var oldGroupAfter = logicalKeyChanged ? BuildModelLocked(oldLogicalKey!) : null;
+        return new ObservationApplication(effective, newLogicalKey, before, after, oldGroupAfter, logicalKeyChanged);
+    }
+
+    private static bool IsIdentityConflict(
+        BluetoothDeviceObservation previous,
+        BluetoothDeviceObservation current) =>
+        HasReliableIdentity(previous)
+        && HasReliableIdentity(current)
+        && !ReliableIdentityMatches(previous, current);
+
+    private void LogObservationApplied(ObservationApplication applied)
+    {
+        var effective = applied.Effective;
+        logger.Info(applied.Before is null ? "Bluetooth.Device.Added" : "Bluetooth.Device.Updated", new Dictionary<string, object?>
+        {
+            ["deviceId"] = effective.Id,
+            ["name"] = effective.Name,
+            ["transport"] = effective.Transport.ToString(),
+            ["isPaired"] = effective.IsPaired,
+            ["isConnected"] = effective.IsConnected,
+            ["isPresent"] = effective.IsPresent,
+            ["address"] = effective.Address,
+            ["containerId"] = effective.ContainerId,
+            ["manufacturer"] = effective.Manufacturer,
+            ["model"] = effective.Model,
+            ["rssi"] = effective.Rssi,
+            ["category"] = effective.Category.ToString(),
+            ["categories"] = effective.Categories,
+            ["capabilities"] = effective.Capabilities.ToString(),
+            ["logicalKey"] = applied.NewLogicalKey,
         });
     }
 

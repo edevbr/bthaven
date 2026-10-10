@@ -1,5 +1,6 @@
 using BTHaven.Core.Devices;
 using BTHaven.Windows.Bluetooth;
+using BTHaven.Windows.Diagnostics;
 
 namespace BTHaven.IntegrationTests;
 
@@ -371,6 +372,93 @@ public sealed class BluetoothDeviceManagerTests
             ["endpoint:Classic:endpoint-a", "endpoint:Classic:endpoint-b"],
             models.Select(model => model.Id));
         Assert.Equal(2, Enumerable.Range(0, 2).Select(_ => ReadChange(manager).Kind).Count(kind => kind == BluetoothDeviceChangeKind.Added));
+    }
+
+    [Fact]
+    public async Task Observations_are_logged_as_added_then_updated_with_the_resolved_logical_key()
+    {
+        var logger = new RecordingLogger();
+        await using var manager = new BluetoothDeviceManager(logger);
+        var observation = Observation("endpoint", BluetoothTransport.Classic, "container-log", "001122334455");
+
+        manager.ApplyObservationForTesting(observation);
+        manager.ApplyObservationForTesting(observation with { IsConnected = false });
+
+        Assert.Equal(["Bluetooth.Device.Added", "Bluetooth.Device.Updated"], logger.EventNames("Bluetooth.Device."));
+        var fields = logger.Fields("Bluetooth.Device.Updated");
+        Assert.Equal("container:CONTAINER-LOG", fields["logicalKey"]);
+        Assert.Equal("endpoint", fields["deviceId"]);
+        Assert.Equal(false, fields["isConnected"]);
+    }
+
+    [Fact]
+    public async Task Reapplying_an_equivalent_observation_emits_updated_for_the_same_logical_id()
+    {
+        await using var manager = new BluetoothDeviceManager();
+        var observation = Observation("endpoint", BluetoothTransport.Classic, "container-same", "001122334455");
+        manager.ApplyObservationForTesting(observation);
+        _ = ReadChange(manager);
+
+        manager.ApplyObservationForTesting(observation);
+
+        var change = ReadChange(manager);
+        Assert.Equal(BluetoothDeviceChangeKind.Updated, change.Kind);
+        Assert.Equal("container:CONTAINER-SAME", change.DeviceId);
+        Assert.False(manager.TryReadChangeForTesting(out _));
+        Assert.Single(manager.GetModelsForTesting());
+    }
+
+    [Fact]
+    public async Task Identity_change_of_one_endpoint_keeps_the_old_group_updated_and_adds_the_new_group()
+    {
+        await using var manager = new BluetoothDeviceManager();
+        var classic = Observation("classic-endpoint", BluetoothTransport.Classic, "container-old", "001122334455");
+        var ble = Observation("ble-endpoint", BluetoothTransport.LowEnergy, "container-old", "00-11-22-33-44-55");
+        manager.ApplyObservationForTesting(classic);
+        manager.ApplyObservationForTesting(ble);
+        DrainChanges(manager, 2);
+
+        manager.ApplyObservationForTesting(ble with
+        {
+            ContainerId = "container-new",
+            Address = "AABBCCDDEEFF",
+        });
+
+        var oldGroup = ReadChange(manager);
+        var newGroup = ReadChange(manager);
+        Assert.Equal(BluetoothDeviceChangeKind.Updated, oldGroup.Kind);
+        Assert.Equal("container:CONTAINER-OLD", oldGroup.DeviceId);
+        Assert.Equal(classic.Id, Assert.Single(oldGroup.Device!.Endpoints).Id);
+        Assert.Equal(BluetoothDeviceChangeKind.Added, newGroup.Kind);
+        Assert.Equal("container:CONTAINER-NEW", newGroup.DeviceId);
+        Assert.Equal(ble.Id, Assert.Single(newGroup.Device!.Endpoints).Id);
+        Assert.False(manager.TryReadChangeForTesting(out _));
+        Assert.Equal(2, manager.GetModelsForTesting().Count);
+    }
+
+    private sealed class RecordingLogger : IWindowsDiagnosticLogger
+    {
+        private readonly List<(string Name, IReadOnlyDictionary<string, object?> Fields)> events = [];
+
+        public IReadOnlyList<string> EventNames(string prefix) =>
+            events.Where(item => item.Name.StartsWith(prefix, StringComparison.Ordinal)).Select(item => item.Name).ToArray();
+
+        public IReadOnlyDictionary<string, object?> Fields(string name) =>
+            events.Last(item => item.Name == name).Fields;
+
+        public void Trace(string eventName, IReadOnlyDictionary<string, object?>? fields = null) => Record(eventName, fields);
+        public void Debug(string eventName, IReadOnlyDictionary<string, object?>? fields = null) => Record(eventName, fields);
+        public void Info(string eventName, IReadOnlyDictionary<string, object?>? fields = null) => Record(eventName, fields);
+        public void Warning(string eventName, IReadOnlyDictionary<string, object?>? fields = null) => Record(eventName, fields);
+        public void Error(string eventName, Exception exception, IReadOnlyDictionary<string, object?>? fields = null) => Record(eventName, fields);
+        public void Critical(string eventName, Exception exception, IReadOnlyDictionary<string, object?>? fields = null) => Record(eventName, fields);
+        public IReadOnlyList<string> ReadRecent(int maxLines = 2000, bool redactSensitive = false) => [];
+        public void Flush()
+        {
+        }
+
+        private void Record(string eventName, IReadOnlyDictionary<string, object?>? fields) =>
+            events.Add((eventName, fields ?? new Dictionary<string, object?>()));
     }
 
     private static async Task AssertPreferredNameAsync(

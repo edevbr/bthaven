@@ -34,6 +34,7 @@ public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
     private readonly string logDirectory;
     private readonly string sessionId = Guid.NewGuid().ToString("N");
     private long sequence;
+    private string? lastPrunedPath;
 
     public TraceDiagnosticLogger(string? logDirectory = null)
     {
@@ -116,56 +117,111 @@ public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
         }
 
         var pseudonyms = redactSensitive ? new DiagnosticPseudonymMap() : null;
-        var lines = new Queue<string>(Math.Min(maxLines, 10_000));
+        // Newest chunks first, oldest last; each chunk holds its file's last <= maxLines lines in order.
+        var chunks = new List<IReadOnlyCollection<string>>();
+        var collected = 0;
+        string? failure = null;
         try
         {
             var files = Directory.EnumerateFiles(logDirectory, "bthaven-*.jsonl")
-                .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
+                .OrderByDescending(path => path, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
 
+            // Walk newest to oldest and stop once enough lines were collected: the older
+            // files (up to MaxRetainedFiles of MaxFileBytes each) cannot contribute any line.
             foreach (var path in files)
             {
-                using var stream = new FileStream(
-                    path,
-                    FileMode.Open,
-                    FileAccess.Read,
-                    FileShare.ReadWrite | FileShare.Delete,
-                    bufferSize: 4096,
-                    options: FileOptions.SequentialScan);
-                using var reader = new StreamReader(stream, Utf8NoBom, detectEncodingFromByteOrderMarks: true);
-                while (reader.ReadLine() is { } line)
+                if (collected >= maxLines)
                 {
-                    if (string.IsNullOrWhiteSpace(line))
-                    {
-                        continue;
-                    }
-
-                    lines.Enqueue(pseudonyms is not null ? RedactJsonLine(line, pseudonyms.Redact) : line);
-                    while (lines.Count > maxLines)
-                    {
-                        lines.Dequeue();
-                    }
+                    break;
                 }
+
+                var chunk = ReadLastLines(path, maxLines);
+                chunks.Add(chunk);
+                collected += chunk.Count;
             }
         }
         catch (Exception exception)
         {
-            var fallback = JsonSerializer.Serialize(new
-            {
-                schemaVersion = SchemaVersion,
-                timestampUtc = DateTimeOffset.UtcNow.ToString("O"),
-                @event = "Logging.ReadRecentFailed",
-                level = "error",
-                data = new
-                {
-                    exceptionType = exception.GetType().FullName,
-                    hResult = $"0x{exception.HResult:X8}",
-                },
-            }, JsonOptions);
-            lines.Enqueue(fallback);
+            failure = BuildReadFailureLine(exception);
         }
 
-        return lines.ToArray();
+        var lines = TakeNewest(chunks, maxLines);
+        if (pseudonyms is not null)
+        {
+            for (var index = 0; index < lines.Count; index++)
+            {
+                lines[index] = RedactJsonLine(lines[index], pseudonyms.Redact);
+            }
+        }
+
+        if (failure is not null)
+        {
+            lines.Add(failure);
+        }
+
+        return lines;
+    }
+
+    private static string BuildReadFailureLine(Exception exception)
+    {
+        return JsonSerializer.Serialize(new
+        {
+            schemaVersion = SchemaVersion,
+            timestampUtc = DateTimeOffset.UtcNow.ToString("O"),
+            @event = "Logging.ReadRecentFailed",
+            level = "error",
+            data = new
+            {
+                exceptionType = exception.GetType().FullName,
+                hResult = $"0x{exception.HResult:X8}",
+            },
+        }, JsonOptions);
+    }
+
+    // chunks are ordered newest first; the result is oldest first and holds at most maxLines lines.
+    private static List<string> TakeNewest(List<IReadOnlyCollection<string>> chunks, int maxLines)
+    {
+        var lines = new List<string>();
+        for (var index = chunks.Count - 1; index >= 0; index--)
+        {
+            lines.AddRange(chunks[index]);
+        }
+
+        if (lines.Count > maxLines)
+        {
+            lines.RemoveRange(0, lines.Count - maxLines);
+        }
+
+        return lines;
+    }
+
+    private static Queue<string> ReadLastLines(string path, int maxLines)
+    {
+        var lines = new Queue<string>(Math.Min(maxLines, 1024));
+        using var stream = new FileStream(
+            path,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete,
+            bufferSize: 4096,
+            options: FileOptions.SequentialScan);
+        using var reader = new StreamReader(stream, Utf8NoBom, detectEncodingFromByteOrderMarks: true);
+        while (reader.ReadLine() is { } line)
+        {
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                continue;
+            }
+
+            lines.Enqueue(line);
+            if (lines.Count > maxLines)
+            {
+                lines.Dequeue();
+            }
+        }
+
+        return lines;
     }
 
     public void Flush()
@@ -256,7 +312,13 @@ public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
                 writer.WriteLine(line);
                 writer.Flush();
                 stream.Flush(flushToDisk: true);
-                PruneOldFiles();
+                // Retention only changes when a new file starts, so scan the directory once per
+                // file instead of once per event (every scan stats every retained log file).
+                if (!string.Equals(path, lastPrunedPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    PruneOldFiles();
+                    lastPrunedPath = path;
+                }
             }
         }
         catch (Exception exception)

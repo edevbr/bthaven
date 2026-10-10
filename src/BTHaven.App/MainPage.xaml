@@ -551,6 +551,7 @@
                                                TextWrapping="Wrap" />
                                 </Grid>
                                 <TextBox x:Name="InspectionTextBox"
+                                         AutomationProperties.Name="Resultado da inspeção detalhada"
                                          Text="Selecione um dispositivo e execute a inspeção detalhada."
                                          IsReadOnly="True"
                                          AcceptsReturn="True"

@@ -1,51 +1,89 @@
+<div align="center">
+
+<img src="assets/branding/bthaven-icon.svg" width="110" alt="BTHaven icon">
+
 # BTHaven
 
-**A native Windows 11 Bluetooth device and audio hub: device inventory, battery state, A2DP media playback from a paired phone, and an evidence-gated investigation of HFP call audio.**
+**A native Windows 11 Bluetooth hub that only reports what it can prove — device inventory, battery with
+provenance, A2DP media playback from a paired phone, and an evidence-gated investigation of HFP call audio.**
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-16a34a)](LICENSE)
-[![.NET](https://img.shields.io/badge/.NET-10.0-512bd4)](https://dotnet.microsoft.com/)
-[![Platform](https://img.shields.io/badge/platform-Windows%2011%20x64-0078d4)](docs/architecture.md)
-[![UI](https://img.shields.io/badge/UI-WinUI%203-0b6e99)](src/BTHaven.App/README.md)
-[![Phase 0](https://img.shields.io/badge/phase-0%20probes-6b7280)](docs/probe-results.md)
+![License: MIT](https://img.shields.io/badge/license-MIT-16a34a)
+![.NET](https://img.shields.io/badge/.NET-10.0-512bd4)
+![Platform](https://img.shields.io/badge/platform-Windows%2011%20x64-0078d4)
 
-<p align="center">
-  <img src="assets/branding/bthaven-horizontal.svg" alt="BTHaven logo" width="620">
-</p>
+[Features](#features) · [How it works](#how-it-works) · [Quick start](#quick-start) · [Status](#status-and-limitations) · [CI/CD](#cicd) · [Privacy](#privacy)
 
-## About
+</div>
 
-BTHaven makes a Windows 11 PC a practical local hub for Bluetooth devices: phones, headsets, speakers, mice and other peripherals. It keeps `paired`, `present` and `connected` as separate observations instead of collapsing them into one boolean, reports battery as `unavailable` rather than inventing a number, and drives the official Windows A2DP path so a phone can send media to the PC.
+> [!NOTE]
+> **Project status:** the WinUI 3 shell, structured local logs, diagnostics export, device enumeration,
+> layered battery providers, the A2DP service, endpoint inventory, controlled A2DP reconnect, opt-in battery
+> history/alerts, an in-session timeline and a setup/health report are implemented and build on Windows
+> (history from 2026-08-30 to the latest commit, 2026-09-27). The dated probe ledger
+> [`docs/probe-results.md`](docs/probe-results.md) is a **historical snapshot** from `2026-09-01` at commit
+> `606606e`; it was not re-measured for later revisions.
 
-It is also deliberately conservative about what it claims. Anything that depends on restricted, undocumented or profile-specific Windows behavior is preceded by a small executable probe that records real HRESULTs and capability results instead of assumptions. The HFP (phone call) path is a hard architecture gate: the app calls the real API, shows the real result, and never presents call audio as working before access, registration, transport and a bidirectional call test actually pass.
+> [!IMPORTANT]
+> **Call audio is not working, and the app says so.** On the development machine the HFP transport is found
+> but `RequestAccessAsync()` returns `DeniedBySystem` and `RegisterApp()` fails with `0x80070005`; the A2DP
+> target opens with `Success`, but audible playback has not been listened to yet; battery is `unavailable`
+> whenever no source exposes a trustworthy value — **no percentage is ever synthesized**. Positive Bluetooth
+> media, battery and HFP results require real hardware.
 
-Everything is local-first. There is no account and no automated telemetry or diagnostics upload path: logs and diagnostics stay on disk, and the export's privacy notice (plus its `manifest.json`) lists exactly what the archive contains and what it excludes - see [Privacy](#privacy).
+## Features
+
+| Area | What BTHaven does |
+|---|---|
+| **Device list** | Real-time list from `DeviceWatcher` events (no polling) with filters: all, connected, paired, Bluetooth LE, Bluetooth Classic, audio, smartphones, peripherals; `paired`, `present` and `connected` are kept as separate observations |
+| **Device detail** | Connection state, transport, address, `ContainerId`, battery value and source, observed capabilities; detailed on-demand inspection (Windows properties, GATT, RFCOMM) |
+| **Battery** | Provider chain showing source, confidence and observation time; `unavailable` when no source is trustworthy |
+| **Media audio (A2DP)** | Official `AudioPlaybackConnection` path for the selected phone, Windows output endpoint selector with a warning when it is not the system default |
+| **A2DP reconnect** | Capped backoff schedule (1, 2, 5, 10, 30, 60 s), per-device preference persisted locally, **off by default**; arms only after discovery confirms a present, media-eligible target |
+| **Search, pins, aliases** | Local search over name, alias, id and address; pins and favorites in a deterministic pinned-first order; display-only alias that never replaces the real device id |
+| **Battery history and alerts** | Opt-in; low-battery alert at 20% (re-arm at 25%), at most one *attempted* notification per device per hour in the current session; built only from real readings, kept in memory, excluded from exports |
+| **Session timeline** | Bounded, in-memory timeline of device, battery and A2DP observations |
+| **Diagnostics** | Truthful setup/health report (adapter, OS/runtime/package, render/capture endpoints, A2DP state; HFP shown as gated/not assessed until its explicit button runs), log viewer with redaction toggle, diagnostics ZIP export (schema 5) with a privacy/completeness `manifest.json` |
+| **Phone calls** | A button that calls the real `PhoneLineTransportDevice` access/registration path and reports the actual system result |
+| **Remote phone volume** | Capability reporting that leaves controls unavailable when Windows exposes no supported route |
+| **Tray and settings** | Tray icon (open / diagnostics / exit); settings for close behaviour (hide to tray by default), shared log retention (20/40/100/200 files, 40 by default) and the battery-history opt-in |
+
+The application UI strings are currently Portuguese (pt-BR); repository documentation is English.
+
+> [!WARNING]
+> **Launch the app with package identity.** Do not start `BTHaven.App.exe` directly from `bin`: that bypasses
+> package activation and can fail with `REGDB_E_CLASSNOTREG`. Use the packaged launch in
+> [Run the WinUI app](#3-run-the-winui-app). Also close the app before rebuilding — the registered AppX layout
+> keeps `AppX\BTHaven.App.exe` open.
+
+## Why evidence-gated
+
+BTHaven is deliberately conservative about what it claims. Anything that depends on restricted, undocumented
+or profile-specific Windows behavior is preceded by a small executable **probe** that records real HRESULTs and
+capability results instead of assumptions. The HFP (phone call) path is a hard architecture gate: the app calls
+the real API, shows the real result, and never presents call audio as working before access, registration,
+transport and a bidirectional call test actually pass. Probes fail closed — a missing device, denied access or
+unsupported profile is printed as such and never converted into a fake success.
+
+Everything is local-first: no account and no automated telemetry or diagnostics upload path.
 
 ## How it works
 
-The solution is split into a UI-free domain core, Windows adapters, a WinUI 3 shell, and small executable probes:
-
-```text
-┌───────────────────────────────────────────────────────────┐
-│ BTHaven.App                                               │
-│ WinUI 3, tray, settings, diagnostics                      │
-└───────────────────────┬───────────────────────────────────┘
-                        │ interfaces / models
-┌───────────────────────▼───────────────────────────────────┐
-│ BTHaven.Core                                              │
-│ Devices · Battery · Bluetooth · Audio · Calls · Contracts │
-└───────────────┬─────────────────────────┬─────────────────┘
-                │                         │
-┌───────────────▼──────────────┐  ┌──────▼─────────────────┐
-│ BTHaven.Windows              │  │ BTHaven.Native         │
-│ WinRT · DeviceWatcher        │  │ C++/WinRT/Win32/COM    │
-│ AudioPlaybackConnection      │  │ only when evidence     │
-│ Core Audio / WASAPI          │  │ requires it            │
-└──────────────────────────────┘  └────────────────────────┘
+```mermaid
+flowchart TB
+    APP["BTHaven.App<br/>WinUI 3 · tray · settings · diagnostics"] --> CORE["BTHaven.Core<br/>Devices · Battery · Bluetooth · Audio · Calls · Contracts"]
+    CORE --> WIN["BTHaven.Windows<br/>WinRT · DeviceWatcher · AudioPlaybackConnection · Core Audio/WASAPI"]
+    CORE -.-> NAT["BTHaven.Native<br/>C++/WinRT/Win32/COM<br/>reserved, only when evidence requires it"]
+    PROBES["probes/01…06<br/>executable evidence"] -.-> WIN
 ```
 
-The core defines the seams (`IBluetoothDeviceService`, `IBatteryService`, `IMediaAudioSink`, `IPhoneTransport`, `ICallSession`, `IAudioEndpointService`, `IAudioRouter`, `IAudioProcessingPipeline`) without importing a single WinRT or WinUI type, so domain logic stays testable on any OS. `BTHaven.Native` is a reserved, currently empty boundary.
+<details>
+<summary>Seams, audio paths, battery chain and stack</summary>
 
-The two audio paths are intentionally distinct:
+The core defines the seams (`IBluetoothDeviceService`, `IBatteryService`, `IMediaAudioSink`, `IPhoneTransport`,
+`ICallSession`, `IAudioEndpointService`, `IAudioRouter`, `IAudioProcessingPipeline`) without importing a single
+WinRT or WinUI type, so domain logic stays testable on any OS. `BTHaven.Native` is a reserved, currently empty
+boundary. Paired Classic and BLE endpoints that share a `System.Devices.Aep.ContainerId` are grouped into one
+logical device while the source transport is preserved for diagnostics.
 
 ```text
 phone (A2DP source) ──► Windows AudioPlaybackConnection ──► system render endpoint
@@ -59,158 +97,24 @@ Battery is resolved through a provider chain, and each provider is allowed to an
 Windows association properties  ──►  GATT Battery Service (0x180F / 0x2A19)  ──►  vendor provider (future, opt-in)
 ```
 
-Device updates come from `DeviceWatcher` events, not from polling. Paired Classic and BLE endpoints that share a `System.Devices.Aep.ContainerId` are grouped into one logical device while the source transport is preserved for diagnostics.
-
-See [`docs/architecture.md`](docs/architecture.md) for the full boundary description.
-
-## Stack
-
 | Layer | Technology |
 |---|---|
 | Language | C# 14.0 (pinned in `Directory.Build.props`, nullable reference types enabled) |
-| Runtime / SDK | .NET 10 (`net10.0` for the core, `net10.0-windows10.0.26100.0` for Windows code) |
+| Runtime / SDK | .NET 10 (`net10.0` for the core, `net10.0-windows10.0.26100.0` for Windows code); SDK pinned in `global.json` (10.0.400, roll-forward latestFeature) |
 | Desktop UI | WinUI 3 / Windows App SDK 2.4.0, packaged with MSIX tooling |
-| Tray integration | `H.NotifyIcon.WinUI` |
+| Tray integration | `H.NotifyIcon.WinUI` 2.4.1 |
 | Bluetooth / devices | `Windows.Devices.Bluetooth`, `Windows.Devices.Enumeration` (`DeviceWatcher`), GATT client |
 | Audio | `Windows.Media.Audio.AudioPlaybackConnection` (A2DP sink), Core Audio / WASAPI via `NAudio.Wasapi` 2.2.1 |
 | Calls (gated) | `Windows.ApplicationModel.Calls.PhoneLineTransportDevice` |
 | Tests | xUnit 2.9.3 with `Microsoft.NET.Test.Sdk` 17.12.0 |
-| Build orchestration | MSBuild via the .NET SDK; `BTHaven.slnx` solution file |
+| Build | MSBuild via the .NET SDK; `BTHaven.slnx` solution file |
 | Branding assets | SVG sources plus `tools/render_brand_assets.py` (Pillow) |
 
-## Requirements
+Full boundary description: [`docs/architecture.md`](docs/architecture.md).
+</details>
 
-### Windows (application, probes, integration tests)
-
-- Windows 11 build 22621 (22H2) or newer. Windows projects target `net10.0-windows10.0.26100.0` with `SupportedOSPlatformVersion` 10.0.22621.0; the packaged app's `TargetPlatformMinVersion` is 10.0.17763.0.
-- .NET SDK 10.0.400 or newer. A per-user install is enough; a system-wide SDK or Visual Studio is not required. Verified with 10.0.401.
-- Windows SDK 10.0.26100 targeting pack (`Microsoft.Windows.SDK.NET.Ref`), restored automatically from NuGet.
-- Windows App SDK 2.4.0 runtime and WinUI 3 tooling for `BTHaven.App`, run as a packaged (MSIX) app.
-- A Bluetooth adapter reporting Classic and/or Bluetooth LE support. Enumeration works without a paired device; battery, A2DP and HFP evidence requires real hardware.
-- x64 is the configured solution platform (`BTHaven.slnx` declares only the `x64` platform).
-
-### Cross-platform (core library and unit tests only)
-
-- Any OS with the .NET 10 SDK. `src/BTHaven.Core` and `tests/BTHaven.Core.Tests` target plain `net10.0` and have no Windows dependency; both were built and executed on Linux x64 as part of this repository's verification.
-
-## Quick start
-
-### 1. Build and test the cross-platform core (no Windows required)
-
-```bash
-# requires .NET SDK 10.0.400+; a per-user install works:
-#   curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel 10.0 --install-dir "$HOME/.dotnet"
-export PATH="$HOME/.dotnet:$PATH"
-
-dotnet build src/BTHaven.Core/BTHaven.Core.csproj -c Release
-dotnet test  tests/BTHaven.Core.Tests/BTHaven.Core.Tests.csproj -c Release
-```
-
-The core suite covers the domain policies and runs green on Linux x64; a successful run reports no failures.
-
-### 2. Build on Windows
-
-```powershell
-# from the repository root; add a per-user SDK to PATH if needed
-$env:Path = "$env:USERPROFILE\.dotnet;$env:Path"
-dotnet restore BTHaven.slnx --locked-mode
-dotnet build BTHaven.slnx -c Release -p:Platform=x64 --no-restore
-dotnet test tests/BTHaven.Core.Tests/BTHaven.Core.Tests.csproj -c Release --no-restore
-dotnet test tests/BTHaven.IntegrationTests/BTHaven.IntegrationTests.csproj -c Release --no-restore `
-  --filter "RequiresHardware!=Bluetooth&RequiresHardware!=Audio&RequiresHardware!=BluetoothAudio"
-```
-
-The same commands work from Git Bash with its shell syntax. Running the application additionally requires the Windows App SDK runtime and the MSIX tooling that ships with the Windows SDK; see [Builds and deployment](#builds-and-deployment).
-
-### 3. Run the WinUI app
-
-The app must be launched with package identity. Do not start `BTHaven.App.exe` directly from `bin`; that bypasses package activation and can fail with `REGDB_E_CLASSNOTREG`.
-
-After building, launch the existing output through the package-aware MSBuild target:
-
-```powershell
-dotnet msbuild src/BTHaven.App/BTHaven.App.csproj -t:Run -p:Platform=x64 -p:Configuration=Release -p:WinAppRunDetach=true
-```
-
-The target passes the build-output folder directly to `winapp.exe`, registers a development identity, and launches through the AUMID. This avoids the .NET CLI project-mode fallback when `dotnet` is not discoverable by the launcher.
-
-The first launch requires the Windows App Runtime `2.4.0` framework, main, singleton, and DDLM packages registered for the current user. Their MSIX files are under the restored `microsoft.windowsappsdk.runtime\2.4.0\tools\MSIX\win10-x64` NuGet directory. Close the app before rebuilding: the registered AppX layout keeps `AppX\BTHaven.App.exe` open.
-
-### 4. Run the probes on Windows
-
-Run each probe individually so its structured output can be inspected:
-
-```text
-dotnet run --project probes/01-device-enumeration -c Release -- --watch-seconds 5
-dotnet run --project probes/02-battery -c Release
-dotnet run --project probes/03-a2dp-sink -c Release -- --exercise-first --hold-seconds 15
-dotnet run --project probes/04-phone-hfp -c Release
-dotnet run --project probes/05-call-audio-routing -c Release
-dotnet run --project probes/06-device-inspection -c Release
-```
-
-`03-a2dp-sink` accepts `--device-id <id>` after the device list has been inspected, or `--exercise-first` to use the first ID returned by the official selector (avoids shell escaping problems). `04-phone-hfp` is discovery-only by default; operations that can change per-user Windows call integration state are opt-in:
-
-```text
-dotnet run --project probes/04-phone-hfp -c Release -- --request-access --register --connect
-```
-
-## Usage
-
-### Probes (structured CLI evidence)
-
-| Probe | What it observes |
-|---|---|
-| `01-device-enumeration` | snapshot and `DeviceWatcher` observations for Bluetooth Classic and LE |
-| `02-battery` | Windows battery reports, association properties, GATT `0x180F`/`0x2A19` |
-| `03-a2dp-sink` | `AudioPlaybackConnection` discovery plus optional open/hold/close exercise |
-| `04-phone-hfp` | `PhoneLineTransportDevice` runtime, selector, access, registration, connect |
-| `05-call-audio-routing` | Core Audio / WASAPI render and capture endpoint and format inventory |
-| `06-device-inspection` | detailed Windows device properties, GATT and RFCOMM observations |
-
-Probes fail closed: a missing device, unavailable capability, denied access or unsupported profile is printed as such and never converted into a fake success.
-
-### Application (WinUI 3, Windows only)
-
-- real-time device list with filters: all, connected, paired, Bluetooth LE, Bluetooth Classic, audio, smartphones, peripherals;
-- per-device detail panel: connection state, transport, address, `ContainerId`, battery value and source, observed capabilities;
-- battery per provider chain, showing source, confidence, observation time and `unavailable` when no source is trustworthy;
-- **media audio**: starts the official `AudioPlaybackConnection` path for the selected phone target, with the Windows output endpoint selector and an explicit warning when the selected endpoint is not the system default;
-- controlled A2DP reconnect with a capped backoff schedule (1, 2, 5, 10, 30, 60 s) and a per-device preference persisted locally, off by default: it only arms after the current discovery confirms a present, media-eligible target;
-- local search over name, alias, id and address, plus pins and favorites with a deterministic pinned-first order and a display-only alias that never replaces the real device id;
-- opt-in battery history and low-battery alerts (20% threshold, 25% re-arm, at most one *attempted* notification per device per hour in the current session, since the limit lives in memory and resets with the app) built only from real readings published by the battery coordinator, kept in memory and excluded from exports;
-- an in-session timeline of device, battery and A2DP observations (bounded, in memory only). It keeps summarized battery changes even while the detailed history/alerts opt-in is off, and turning the opt-in off clears the detailed history and the alert state but leaves the timeline entries already recorded;
-- a truthful setup/health report inside Diagnostics: adapter, OS/runtime/package, render/capture endpoints, A2DP discovery and sink state, and HFP reported as gated/not assessed until the explicit HFP button runs (the report never calls `RequestAccessAsync`/`RegisterApp`);
-- a settings dialog for close behaviour (hide to tray by default), shared log retention (20/40/100/200 files, 40 by default) and the battery history opt-in;
-- a log viewer with a redaction toggle (redacted by default) and a Copy action that always copies the redacted snapshot, even while raw identifiers are on screen;
-- **phone calls**: a button that calls the real `PhoneLineTransportDevice` access/registration path and reports the actual system result;
-- detailed on-demand device inspection, including Windows properties, GATT and RFCOMM evidence;
-- remote phone-volume capability reporting that leaves controls unavailable when Windows exposes no supported route;
-- local structured logs and a diagnostics ZIP export (schema 5) that redacts sensitive fields before writing and ships a privacy/completeness `manifest.json`;
-- tray icon with open / diagnostics / exit.
-
-The application UI strings are currently Portuguese (pt-BR); repository documentation is English.
-
-### Command line arguments
-
-| Probe | Argument | Effect |
-|---|---|---|
-| `01-device-enumeration` | `--watch-seconds <n>` | how long to keep the `DeviceWatcher` observations open |
-| `03-a2dp-sink` | `--device-id <id>` | exercise a specific `AudioPlaybackConnection` target |
-| `03-a2dp-sink` | `--exercise-first` | use the first ID returned by `GetDeviceSelector()` |
-| `03-a2dp-sink` | `--hold-seconds <n>` | how long to keep the opened connection alive |
-| `04-phone-hfp` | `--request-access` | call `RequestAccessAsync()` |
-| `04-phone-hfp` | `--register` | call `RegisterApp()` |
-| `04-phone-hfp` | `--connect` | call `ConnectAsync()` after registration |
-
-## Builds and deployment
-
-- Build the whole solution: `dotnet build BTHaven.slnx -c Release -p:Platform=x64`.
-- Build only the cross-platform core: `dotnet build src/BTHaven.Core/BTHaven.Core.csproj -c Release`.
-- `BTHaven.App` is a packaged (MSIX) WinUI 3 application: `UseWinUI`, `EnableMsixTooling` and `SelfContained` are set, and `Microsoft.Windows.SDK.BuildTools.WinApp` supplies package-aware launch support. Use the MSBuild `Run` target above for development and the explicit [packaging command](#packaging-and-distribution) below for distribution.
-- Application logs and diagnostics archives default to `%LOCALAPPDATA%`; build output remains in the project output directories.
-
-## Project layout
+<details>
+<summary>Project layout</summary>
 
 ```text
 src/
@@ -232,50 +136,19 @@ probes/
  ├── 05-call-audio-routing/
  └── 06-device-inspection/
 
-docs/
- ├── architecture.md       # layer boundaries and contracts
- ├── bluetooth-profiles.md # profile map with live evidence
- ├── capabilities.md       # capability, packaging and permission classification
- ├── hfp-feasibility.md    # the call-audio gate and its result
- ├── limitations.md        # known limitations and non-assumptions
- └── probe-results.md      # evidence ledger from the development machine
-
+docs/                      # architecture, profiles, capabilities, HFP gate, limitations, probe ledger
+build/                     # packaging and installer scripts
 assets/branding/           # SVG marks and lockups
 tools/render_brand_assets.py  # regenerates the packaged PNG assets from the SVG language
 ```
-
-## Verification
-
-What exists:
-
-- `tests/BTHaven.Core.Tests` — xUnit unit tests over the domain core (battery provider chain, battery state, device model, device projection/filtering, reconnect backoff).
-- `tests/BTHaven.IntegrationTests` — Windows service regression tests plus live `DeviceWatcher`, WASAPI and A2DP checks. Tests tagged `RequiresHardware` are excluded from CI; positive Bluetooth media, battery and HFP results require selected hardware.
-- `probes/` — executable evidence for every restricted Windows path.
-
-`tests/BTHaven.Core.Tests` holds the cross-platform domain-policy suite and passes on Linux x64 (verified with .NET SDK 10.0.401). `tests/BTHaven.IntegrationTests` holds the Windows-targeted suite (including the cases tagged `RequiresHardware`); it only executes on Windows, where CI runs the hardware-free subset.
-
-The cross-platform core was built and tested on Linux x64 with .NET SDK 10.0.401 at this revision, which covers `BTHaven.Core` and its unit tests, not the Windows-targeted suites.
-
-The Windows-targeted projects cannot be executed on Linux or macOS. With the .NET SDK on Linux they fail closed, which is the intended guard rail:
-
-```text
-dotnet build BTHaven.slnx -c Release -p:Platform=x64
-  -> error NETSDK1100: To build a project targeting Windows on this operating system,
-     set the EnableWindowsTargeting property to true.
-```
-
-Adding `-p:EnableWindowsTargeting=true` permitted a historical compile-only pass for the Windows adapters, integration tests and probes on Linux. `BTHaven.App` still failed because the WinUI 3 XAML compiler is a Windows binary:
-
-```text
-error : XamlCompiler output file ".../output.json" was not created. The XAML compiler may have crashed.
-XamlCompiler.exe: cannot execute binary file: Exec format error
-```
-
-Compile-only success is not runtime evidence. Enumerating a device, opening A2DP, or reading a battery percentage requires Windows and real hardware.
+</details>
 
 ## Status and limitations
 
-The WinUI 3 shell, structured local logs, diagnostics export, device enumeration, layered battery providers, the A2DP service, endpoint inventory and controlled A2DP reconnect are implemented and build on Windows. The dated probe ledger for the development machine is [`docs/probe-results.md`](docs/probe-results.md): it records the `2026-09-01` refresh at commit `606606e`, which re-ran discovery only (no A2DP open and no HFP activation). The A2DP and HFP results in the status block below come from the earlier live runs recorded in [`docs/bluetooth-profiles.md`](docs/bluetooth-profiles.md) and [`docs/hfp-feasibility.md`](docs/hfp-feasibility.md).
+The A2DP and HFP results below come from the earlier live runs recorded in
+[`docs/bluetooth-profiles.md`](docs/bluetooth-profiles.md) and [`docs/hfp-feasibility.md`](docs/hfp-feasibility.md);
+the `2026-09-01` refresh in [`docs/probe-results.md`](docs/probe-results.md) re-ran discovery only (no A2DP open
+and no HFP activation).
 
 ```text
 DEVICE ENUMERATION: PASS    (paired Android phone observed; Classic endpoint connected)
@@ -287,46 +160,141 @@ HFP CALL AUDIO:     BLOCKED (registration/connect and bidirectional call test no
 
 Known limitations:
 
-- a device can be paired but absent, or present but disconnected; the UI keeps those states separate on purpose;
-- battery is `unavailable` whenever no source exposes a trustworthy value, and no percentage is ever synthesized;
-- A2DP: `OpenAsync()` returned `Success` for the paired phone, but that is transport evidence, not audible evidence. The public API routes to the Windows default render endpoint and exposes no arbitrary per-connection WASAPI endpoint selector. Audible end-to-end playback is still an open acceptance step;
-- HFP: the runtime type and `CallsPhoneContract` v5 exist and a concrete Bluetooth transport is enumerated, but `RequestAccessAsync()` returns `DeniedBySystem` and `RegisterApp()` raises `UnauthorizedAccessException` (`HRESULT 0x80070005`). The restricted `phoneLineTransportManagement` capability is deliberately not declared in the normal manifest, so the app stays installable and the UI reports the real denial. Generic HFP Hands-Free Unit support for arbitrary phones is not proven;
-- no AEC, noise suppression or AGC yet; the MVP prioritizes headsets over speakerphone;
-- no vendor-specific battery hacks, no Phone Link reverse engineering, no HCI injection, no unsigned or virtual audio driver;
-- no peak meter and no loopback capture: the Windows capability/hardware probe needed to prove that path is unavailable in this environment, so the app reports endpoint/default status only and states explicitly that it does not indicate signal activity or audibility (see [`docs/limitations.md`](docs/limitations.md));
-- probe results are machine- and device-dependent: a probe can prove an API path on one machine, not universal compatibility.
+- A device can be paired but absent, or present but disconnected; the UI keeps those states separate on purpose.
+- Battery is `unavailable` whenever no source exposes a trustworthy value, and no percentage is ever synthesized.
+- **A2DP:** `OpenAsync()` returned `Success` for the paired phone, but that is transport evidence, not audible
+  evidence. The public API routes to the Windows default render endpoint and exposes no arbitrary
+  per-connection WASAPI endpoint selector. Audible end-to-end playback is still an open acceptance step.
+- **HFP:** the runtime type and `CallsPhoneContract` v5 exist and a concrete Bluetooth transport is enumerated,
+  but `RequestAccessAsync()` returns `DeniedBySystem` and `RegisterApp()` raises `UnauthorizedAccessException`
+  (`HRESULT 0x80070005`). The restricted `phoneLineTransportManagement` capability is deliberately not declared
+  in the normal manifest, so the app stays installable and the UI reports the real denial. Generic HFP
+  Hands-Free Unit support for arbitrary phones is not proven.
+- No AEC, noise suppression or AGC yet; the MVP prioritizes headsets over speakerphone.
+- No vendor-specific battery hacks, no Phone Link reverse engineering, no HCI injection, no unsigned or virtual
+  audio driver.
+- No peak meter and no loopback capture: the probe needed to prove that path is unavailable in this
+  environment, so the app reports endpoint/default status only and states that it does not indicate signal
+  activity or audibility (see [`docs/limitations.md`](docs/limitations.md)).
+- Probe results are machine- and device-dependent: a probe can prove an API path on one machine, not universal
+  compatibility.
 
-Raw probe and test output can contain device names, IDs, Bluetooth addresses, phone numbers and endpoint names. Redact those values before publishing logs in a public issue.
+Raw probe and test output can contain device names, IDs, Bluetooth addresses, phone numbers and endpoint names.
+Redact those values before publishing logs in a public issue.
 
-## Documentation
+## Quick start
 
-- [`docs/architecture.md`](docs/architecture.md) — layer boundaries, contracts and audio paths
-- [`docs/bluetooth-profiles.md`](docs/bluetooth-profiles.md) — profile map with live evidence and official references
-- [`docs/capabilities.md`](docs/capabilities.md) — capability, packaging and permission classification
-- [`docs/hfp-feasibility.md`](docs/hfp-feasibility.md) — the call-audio gate, its current result and alternatives
-- [`docs/limitations.md`](docs/limitations.md) — known limitations and non-assumptions
-- [`docs/probe-results.md`](docs/probe-results.md) — the evidence ledger for the development machine
-- [`probes/README.md`](probes/README.md) — probe index
+### Requirements
 
-## Privacy
+- **Windows (application, probes, integration tests):** Windows 11 build 22621 (22H2) or newer. Windows
+  projects target `net10.0-windows10.0.26100.0` with `SupportedOSPlatformVersion` 10.0.22621.0 (the packaged
+  app's `TargetPlatformMinVersion` is 10.0.17763.0); .NET SDK 10.0.400 or newer — a per-user install is enough
+  (verified with 10.0.401); Windows SDK 10.0.26100 targeting pack, restored from NuGet; Windows App SDK 2.4.0
+  runtime and WinUI 3 tooling to run `BTHaven.App` as a packaged (MSIX) app; a Bluetooth adapter reporting
+  Classic and/or LE support. x64 is the configured solution platform. Enumeration works without a paired
+  device; battery, A2DP and HFP evidence requires real hardware.
+- **Cross-platform (core library and unit tests only):** any OS with the .NET 10 SDK. `src/BTHaven.Core` and
+  `tests/BTHaven.Core.Tests` target plain `net10.0`; both were built and executed on Linux x64.
 
-Local logs under `%LOCALAPPDATA%\BTHaven\Logs` keep raw identifiers for troubleshooting. BTHaven has no automated log or diagnostics upload path; users can still copy or share these files, so raw logs should not be published.
+### 1. Build and test the cross-platform core (no Windows required)
 
-The log viewer opens redacted by default and can reveal raw identifiers for local troubleshooting; either way, Copy puts only the redacted snapshot on the clipboard, and the redacted pseudonyms exist for that one view and are not persisted. Device aliases, pins, favorites and search queries are local display state: they are never logged, never exported and never replace the device id used for identity and correlation. Battery history and alerts stay in memory, and the in-session timeline is never persisted or exported.
+```bash
+# requires .NET SDK 10.0.400+; a per-user install works:
+#   curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel 10.0 --install-dir "$HOME/.dotnet"
+export PATH="$HOME/.dotnet:$PATH"
 
-Diagnostics ZIPs replace identities with random per-export pseudonyms (`redacted:<per-export token>:<sequence>`), shared across the JSON payload and log entries within that export. Names and free-text errors are redacted; service, RFCOMM and protocol UUIDs and diagnostic metadata are retained. The archive does include the live battery diagnostic snapshot (current percentage, charging state and source) and the inspection battery observations, while the opt-in battery history, the alert state, the session timeline, audio buffers, phone numbers and caller IDs are excluded - and there is no automated upload path, the ZIP is written locally. Each archive also contains `manifest.json`, which lists the entries, the privacy rules and how complete each section is, without any raw identifier. This is pseudonymization, not full anonymity: timestamps, capabilities and other retained metadata can still identify or correlate a device. Review an export before sharing it. See [`docs/architecture.md`](docs/architecture.md#diagnostics).
+dotnet build src/BTHaven.Core/BTHaven.Core.csproj -c Release
+dotnet test  tests/BTHaven.Core.Tests/BTHaven.Core.Tests.csproj -c Release
+```
 
-## Continuous integration
+### 2. Build on Windows
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) is configured for a Linux core build/test job and a native Windows `Release`/`x64` full-solution build with both test projects. Both jobs select the SDK through `global.json` and restore with `--locked-mode`. See [GitHub Actions](https://github.com/evandrodevbr/bthaven/actions/workflows/ci.yml) for run status. The `packages.lock.json` files pin the resolved dependency graph; when a package reference changes, restore locally and commit the updated lock file with the change.
+```powershell
+git clone https://git.evandro.dev.br/evandro/bthaven.git
+cd bthaven
+# add a per-user SDK to PATH if needed
+$env:Path = "$env:USERPROFILE\.dotnet;$env:Path"
+dotnet restore BTHaven.slnx --locked-mode
+dotnet build BTHaven.slnx -c Release -p:Platform=x64 --no-restore
+dotnet test tests/BTHaven.Core.Tests/BTHaven.Core.Tests.csproj -c Release --no-restore
+dotnet test tests/BTHaven.IntegrationTests/BTHaven.IntegrationTests.csproj -c Release --no-restore `
+  --filter "RequiresHardware!=Bluetooth&RequiresHardware!=Audio&RequiresHardware!=BluetoothAudio"
+```
 
-Tests that need real Bluetooth or audio hardware carry a `RequiresHardware` trait and are excluded from CI through `HARDWARE_TRAIT_FILTER`. Run them deliberately on a machine with the hardware attached:
+The same commands work from Git Bash with its shell syntax.
+
+### 3. Run the WinUI app
+
+After building, launch the existing output through the package-aware MSBuild target:
+
+```powershell
+dotnet msbuild src/BTHaven.App/BTHaven.App.csproj -t:Run -p:Platform=x64 -p:Configuration=Release -p:WinAppRunDetach=true
+```
+
+The target passes the build-output folder directly to `winapp.exe`, registers a development identity, and
+launches through the AUMID. The first launch requires the Windows App Runtime `2.4.0` framework, main,
+singleton and DDLM packages registered for the current user; their MSIX files are under the restored
+`microsoft.windowsappsdk.runtime\2.4.0\tools\MSIX\win10-x64` NuGet directory.
+
+### 4. Run the probes on Windows
+
+Run each probe individually so its structured output can be inspected:
+
+```text
+dotnet run --project probes/01-device-enumeration -c Release -- --watch-seconds 5
+dotnet run --project probes/02-battery -c Release
+dotnet run --project probes/03-a2dp-sink -c Release -- --exercise-first --hold-seconds 15
+dotnet run --project probes/04-phone-hfp -c Release
+dotnet run --project probes/05-call-audio-routing -c Release
+dotnet run --project probes/06-device-inspection -c Release
+```
+
+| Probe | What it observes | Arguments |
+|---|---|---|
+| `01-device-enumeration` | snapshot and `DeviceWatcher` observations for Bluetooth Classic and LE | `--watch-seconds <n>` — how long to keep the watcher open |
+| `02-battery` | Windows battery reports, association properties, GATT `0x180F`/`0x2A19` | — |
+| `03-a2dp-sink` | `AudioPlaybackConnection` discovery plus optional open/hold/close exercise | `--device-id <id>`, `--exercise-first` (first ID from `GetDeviceSelector()`), `--hold-seconds <n>` |
+| `04-phone-hfp` | `PhoneLineTransportDevice` runtime, selector, access, registration, connect — discovery-only by default | `--request-access`, `--register`, `--connect` (opt-in; can change per-user Windows call integration state) |
+| `05-call-audio-routing` | Core Audio / WASAPI render and capture endpoint and format inventory | — |
+| `06-device-inspection` | detailed Windows device properties, GATT and RFCOMM observations | — |
+
+```text
+dotnet run --project probes/04-phone-hfp -c Release -- --request-access --register --connect
+```
+
+## Verification
+
+- `tests/BTHaven.Core.Tests` — xUnit tests over the domain core: battery provider chain, battery state, battery
+  history and alert policy, device model/projection/filtering/search, preference book, A2DP reconnect policy,
+  session timeline, setup/health report and settings policy. Passes on Linux x64 (verified with .NET SDK
+  10.0.401).
+- `tests/BTHaven.IntegrationTests` — Windows service regression tests plus live `DeviceWatcher`, WASAPI and
+  A2DP checks. Tests tagged `RequiresHardware` are excluded from CI.
+- `probes/` — executable evidence for every restricted Windows path.
+
+The Windows-targeted projects cannot be executed on Linux or macOS; with the .NET SDK on Linux they fail closed
+(`NETSDK1100`), and `BTHaven.App` additionally needs the Windows-only XAML compiler. Compile-only success is not
+runtime evidence: enumerating a device, opening A2DP or reading a battery percentage requires Windows and real
+hardware. Run the hardware tests deliberately on a machine with the hardware attached:
 
 ```text
 dotnet test tests/BTHaven.IntegrationTests -c Release
 ```
 
-The SDK is pinned in [`global.json`](global.json). The language version, analysis level, and lock-file restore are set once in [`Directory.Build.props`](Directory.Build.props).
+## CI/CD
+
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) (read by Gitea Actions; run status on the repository's
+[Actions tab](https://git.evandro.dev.br/evandro/bthaven/actions)) runs on **push to `main`**,
+**pull requests** and **manual dispatch**, with read-only `contents` permission:
+
+| Job | Runner | What it does |
+|---|---|---|
+| `core` | `ubuntu-latest` | Restores the core test project with `--locked-mode` and runs `BTHaven.Core.Tests` in Release — a real build-and-run, not compile-only |
+| `build-and-test` | `windows-latest` (30 min timeout) | Restores `BTHaven.slnx` with `--locked-mode`, builds `Release`/`x64`, runs `BTHaven.Core.Tests` and the hardware-free subset of `BTHaven.IntegrationTests` (`HARDWARE_TRAIT_FILTER`), then runs `build/check-packaging-safety.ps1` (syntax-only check of the installer scripts; never installs packages nor touches certificate stores) |
+
+Both jobs select the SDK through `global.json`. The `packages.lock.json` files pin the resolved dependency graph;
+when a package reference changes, restore locally and commit the updated lock file with the change. The language
+version, analysis level and lock-file restore are set once in [`Directory.Build.props`](Directory.Build.props).
 
 ## Packaging and distribution
 
@@ -346,14 +314,63 @@ dotnet msbuild src/BTHaven.App/BTHaven.App.csproj -t:Publish `
 .\build\copy-to-desktop.ps1 -PackagePath '<path-to-signed-package>.msix' -Destination '<new-folder>'
 ```
 
-The prepared folder contains the signed package, public `.cer`, installer and signed dependencies — never a PFX. The end user runs `INSTALL.cmd`; only certificate import elevates, with explicit full-thumbprint confirmation before trusting the publisher in `LocalMachine\TrustedPeople`. `Root` is never modified. An untrusted certificate result is not proof of package integrity: installation requires a valid signature matching the expected signer after explicit trust, and dependencies require valid signatures. `.\build\check-packaging-safety.ps1` parses the active scripts and rejects a distribution folder carrying private-key material.
+The prepared folder contains the signed package, public `.cer`, installer and signed dependencies — never a PFX.
+The end user runs `INSTALL.cmd`; only certificate import elevates, with explicit full-thumbprint confirmation
+before trusting the publisher in `LocalMachine\TrustedPeople`. `Root` is never modified. An untrusted
+certificate result is not proof of package integrity: installation requires a valid signature matching the
+expected signer after explicit trust, and dependencies require valid signatures.
+`.\build\check-packaging-safety.ps1` parses the active scripts and rejects a distribution folder carrying
+private-key material.
 
-Do not share `build/msix/AppPublisher.pfx` or any other PFX: it holds the private key that allows signing packages as this publisher, and every machine that trusts the certificate would accept them.
+> [!WARNING]
+> **Never share `build/msix/AppPublisher.pfx` or any other PFX.** It holds the private key that allows signing
+> packages as this publisher, and every machine that trusts the certificate would accept them.
+
+## Privacy
+
+Local logs under `%LOCALAPPDATA%\BTHaven\Logs` keep raw identifiers for troubleshooting. BTHaven has no
+automated log or diagnostics upload path; users can still copy or share these files, so raw logs should not be
+published.
+
+<details>
+<summary>What the log viewer and the diagnostics export contain</summary>
+
+The log viewer opens redacted by default and can reveal raw identifiers for local troubleshooting; either way,
+Copy puts only the redacted snapshot on the clipboard, and the redacted pseudonyms exist for that one view and
+are not persisted. Device aliases, pins, favorites and search queries are local display state: they are never
+logged, never exported and never replace the device id used for identity and correlation. Battery history and
+alerts stay in memory, and the in-session timeline is never persisted or exported.
+
+Diagnostics ZIPs replace identities with random per-export pseudonyms
+(`redacted:<per-export token>:<sequence>`), shared across the JSON payload and log entries within that export.
+Names and free-text errors are redacted; service, RFCOMM and protocol UUIDs and diagnostic metadata are
+retained. The archive does include the live battery diagnostic snapshot (current percentage, charging state and
+source) and the inspection battery observations, while the opt-in battery history, the alert state, the session
+timeline, audio buffers, phone numbers and caller IDs are excluded — and the ZIP is written locally. Each
+archive also contains `manifest.json`, which lists the entries, the privacy rules and how complete each section
+is, without any raw identifier. This is pseudonymization, not full anonymity: timestamps, capabilities and other
+retained metadata can still identify or correlate a device. Review an export before sharing it. See
+[`docs/architecture.md`](docs/architecture.md#diagnostics).
+</details>
+
+## Documentation
+
+- [`docs/architecture.md`](docs/architecture.md) — layer boundaries, contracts and audio paths
+- [`docs/bluetooth-profiles.md`](docs/bluetooth-profiles.md) — profile map with live evidence and official references
+- [`docs/capabilities.md`](docs/capabilities.md) — capability, packaging and permission classification
+- [`docs/hfp-feasibility.md`](docs/hfp-feasibility.md) — the call-audio gate, its current result and alternatives
+- [`docs/limitations.md`](docs/limitations.md) — known limitations and non-assumptions
+- [`docs/probe-results.md`](docs/probe-results.md) — the evidence ledger for the development machine
+- [`probes/README.md`](probes/README.md) — probe index
 
 ## Contributing
 
-Contributions touching Windows Bluetooth roles, capabilities, audio transports, drivers or packaging should include a reproducible probe or a public documentation citation. A green build is not evidence that a Bluetooth profile is available at runtime.
+Contributions touching Windows Bluetooth roles, capabilities, audio transports, drivers or packaging should
+include a reproducible probe or a public documentation citation. A green build is not evidence that a Bluetooth
+profile is available at runtime.
 
-## License
+## License and notices
 
-MIT. See [`LICENSE`](LICENSE).
+MIT. See [`LICENSE`](LICENSE). Built on [WinUI 3 / Windows App SDK](https://learn.microsoft.com/windows/apps/windows-app-sdk/),
+[H.NotifyIcon](https://github.com/HavenDV/H.NotifyIcon), [NAudio](https://github.com/naudio/NAudio) and
+[xUnit](https://xunit.net/).

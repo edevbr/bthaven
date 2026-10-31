@@ -453,6 +453,66 @@ public sealed class A2dpAutoReconnectServiceTests
             delay.DelayAsync,
             stateWaitTimeout ?? TimeSpan.FromMilliseconds(30));
 
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task Opens_only_after_windows_connects_the_target_and_the_phone_grace_ends()
+    {
+        var sink = new FakeReconnectSink { AvailableDevices = [CreateTarget("target")] };
+        var logger = new LoopFailureLogger();
+        var durations = new ConcurrentQueue<TimeSpan>();
+        await using var service = CreateService(sink, GraceOnlyDelay(durations), logger);
+
+        service.ReportWindowsConnection("target", isConnected: false);
+        await service.EnableAsync("target");
+        await logger.Seen("A2DP.AutoReconnect.WaitingForWindowsLink").WaitAsync(TimeSpan.FromSeconds(1));
+
+        Assert.Equal(0, sink.DiscoveryCalls);
+        Assert.Equal(0, sink.ConnectCalls);
+
+        service.ReportWindowsConnection("target", isConnected: true);
+        await logger.Seen("A2DP.AutoReconnect.Succeeded").WaitAsync(TimeSpan.FromSeconds(1));
+
+        Assert.Equal(1, sink.ConnectCalls);
+        Assert.Contains(A2dpAutoReconnectService.PhoneOpenGrace, durations);
+        await service.DisableAsync();
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task Audio_closed_on_a_live_link_waits_for_the_next_windows_connection()
+    {
+        var sink = new FakeReconnectSink { AvailableDevices = [CreateTarget("target")] };
+        var logger = new LoopFailureLogger();
+        await using var service = CreateService(sink, GraceOnlyDelay(new ConcurrentQueue<TimeSpan>()), logger);
+
+        service.ReportWindowsConnection("target", isConnected: true);
+        await service.EnableAsync("target");
+        await logger.Seen("A2DP.AutoReconnect.Succeeded").WaitAsync(TimeSpan.FromSeconds(1));
+        await sink.StateChangedSubscriberAdded.Task.WaitAsync(TimeSpan.FromSeconds(1));
+
+        sink.Close();
+        await logger.Seen("A2DP.AutoReconnect.HeldOnLiveLink").WaitAsync(TimeSpan.FromSeconds(1));
+        Assert.Equal(1, sink.ConnectCalls);
+
+        service.ReportWindowsConnection("target", isConnected: false);
+        await logger.Seen("A2DP.AutoReconnect.WaitingForWindowsLink").WaitAsync(TimeSpan.FromSeconds(1));
+        service.ReportWindowsConnection("target", isConnected: true);
+        await sink.SecondConnectionStarted.Task.WaitAsync(TimeSpan.FromSeconds(1));
+
+        Assert.Equal(2, sink.ConnectCalls);
+        await service.DisableAsync();
+    }
+
+    // Only the phone grace completes; every other wait (state wait, backoff) blocks until cancelled.
+    private static Func<TimeSpan, CancellationToken, Task> GraceOnlyDelay(ConcurrentQueue<TimeSpan> durations) =>
+        (duration, cancellationToken) =>
+        {
+            durations.Enqueue(duration);
+            return duration == A2dpAutoReconnectService.PhoneOpenGrace
+                ? Task.CompletedTask
+                : Task.Delay(Timeout.Infinite, cancellationToken);
+        };
+
     private static RemoteAudioDeviceInfo CreateTarget(string id)
         => new(id, "Target", null, null);
 
@@ -494,9 +554,17 @@ public sealed class A2dpAutoReconnectServiceTests
         {
         }
 
+        private readonly ConcurrentDictionary<string, TaskCompletionSource<bool>> seen = new();
+
+        public Task Seen(string eventName) => SeenSource(eventName).Task;
+
+        private TaskCompletionSource<bool> SeenSource(string eventName) =>
+            seen.GetOrAdd(eventName, _ => new(TaskCreationOptions.RunContinuationsAsynchronously));
+
         private void Track(string eventName)
         {
             Events.Enqueue(eventName);
+            SeenSource(eventName).TrySetResult(true);
             if (eventName == "A2DP.AutoReconnect.LoopFailed")
             {
                 LoopFailed.TrySetResult(true);

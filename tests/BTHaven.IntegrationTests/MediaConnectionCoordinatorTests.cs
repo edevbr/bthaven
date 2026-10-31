@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using BTHaven.Core.Audio;
 using BTHaven.Core.Devices;
 using BTHaven.Windows.Audio;
@@ -181,6 +182,121 @@ public sealed class MediaConnectionCoordinatorTests
         Assert.False(await media.ConnectAsync("phone", "other-target", true, CancellationToken.None));
 
         Assert.Equal("other-target", loopSink.ArmedDeviceId);
+    }
+
+    [Fact]
+    public async Task Listened_target_opened_by_the_phone_becomes_active_after_a_manual_disconnect()
+    {
+        var connections = new RemoteConnectionFactory();
+        await using var sink = new A2dpSinkService(connections.Create);
+        await using var reconnect = new A2dpAutoReconnectService(sink);
+        using var media = new MediaConnectionCoordinator(sink, reconnect);
+        // The device carries no endpoint id, so only the listening map can identify the target.
+        var devices = new Dictionary<string, BluetoothDeviceModel>
+        {
+            ["phone"] = new() { Id = "phone", Name = "Phone" },
+        };
+
+        Assert.True(await media.ConnectAsync("phone", "target", false, CancellationToken.None));
+        await connections.NextStartedAsync();
+        await media.SetListeningAsync(["target"], new Dictionary<string, string> { ["target"] = "phone" }, CancellationToken.None);
+        await media.DisconnectAsync("phone", CancellationToken.None);
+        Assert.Null(media.ActiveDeviceId);
+        var listener = await connections.NextStartedAsync();
+
+        await OpenRemotelyAsync(sink, listener);
+
+        Assert.Equal("target", sink.DeviceId);
+        Assert.True(media.ApplyState(MediaAudioSinkState.Opened, "target", devices));
+        Assert.Equal("phone", media.ActiveDeviceId);
+        Assert.True(media.MapsTo("target", "phone"));
+    }
+
+    [Fact]
+    public async Task Listened_target_is_not_activated_while_its_device_is_absent()
+    {
+        var connections = new RemoteConnectionFactory();
+        await using var sink = new A2dpSinkService(connections.Create);
+        await using var reconnect = new A2dpAutoReconnectService(sink);
+        using var media = new MediaConnectionCoordinator(sink, reconnect);
+        await media.SetListeningAsync(["target"], new Dictionary<string, string> { ["target"] = "phone" }, CancellationToken.None);
+        var listener = await connections.NextStartedAsync();
+
+        await OpenRemotelyAsync(sink, listener);
+
+        Assert.Equal("target", sink.DeviceId);
+        var withoutPhone = new Dictionary<string, BluetoothDeviceModel>
+        {
+            ["other"] = new() { Id = "other", Name = "Other" },
+        };
+        Assert.False(media.ApplyState(MediaAudioSinkState.Opened, "target", withoutPhone));
+        Assert.Null(media.ActiveDeviceId);
+        Assert.False(media.MapsTo("target", "phone"));
+
+        var withPhone = new Dictionary<string, BluetoothDeviceModel>(withoutPhone)
+        {
+            ["phone"] = new() { Id = "phone", Name = "Phone" },
+        };
+        Assert.True(media.ApplyState(MediaAudioSinkState.Opened, "target", withPhone));
+        Assert.Equal("phone", media.ActiveDeviceId);
+    }
+
+    // Raises the remote open on the started listener and waits until the sink published it.
+    private static async Task OpenRemotelyAsync(A2dpSinkService sink, RemoteConnection listener)
+    {
+        var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnStateChanged(MediaAudioSinkState state)
+        {
+            if (state == MediaAudioSinkState.Opened) opened.TrySetResult();
+        }
+        sink.StateChanged += OnStateChanged;
+        try
+        {
+            listener.OpenRemotely();
+            await opened.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        finally { sink.StateChanged -= OnStateChanged; }
+    }
+
+    // Hands out connections and reports each one the sink starts, in order, so a test can reach the
+    // listener the sink is holding for a target.
+    private sealed class RemoteConnectionFactory
+    {
+        private readonly Channel<RemoteConnection> started = Channel.CreateUnbounded<RemoteConnection>();
+
+        public IA2dpConnection? Create(string targetId) => new RemoteConnection(targetId, started.Writer);
+
+        public async Task<RemoteConnection> NextStartedAsync() =>
+            await started.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2));
+    }
+
+    // Opens when the sink asks, and can also be opened by the remote side, which is what Windows
+    // reports when the phone connects to a started connection from its own Bluetooth menu.
+    private sealed class RemoteConnection(string targetId, ChannelWriter<RemoteConnection> started) : IA2dpConnection
+    {
+        public string DeviceId => targetId;
+        public AudioPlaybackConnectionState State { get; private set; } = AudioPlaybackConnectionState.Closed;
+        public event Action<IA2dpConnection>? StateChanged;
+
+        public Task StartAsync()
+        {
+            started.TryWrite(this);
+            return Task.CompletedTask;
+        }
+
+        public Task<AudioPlaybackConnectionOpenResultStatus> OpenAsync()
+        {
+            OpenRemotely();
+            return Task.FromResult(AudioPlaybackConnectionOpenResultStatus.Success);
+        }
+
+        public void OpenRemotely()
+        {
+            State = AudioPlaybackConnectionState.Opened;
+            StateChanged?.Invoke(this);
+        }
+
+        public void Dispose() { }
     }
 
     // Records which target the loop was armed for and then stays open, so the loop parks instead of

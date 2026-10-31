@@ -10,6 +10,7 @@ public sealed partial class MainWindow : Window
     private bool allowClose;
     private Task? exitTask;
     private bool trayDisposed;
+    private HubFlyoutWindow? hubFlyout;
     private readonly TraceDiagnosticLogger logger = TraceDiagnosticLogger.Instance;
 
     public static bool IsShuttingDown { get; private set; }
@@ -32,8 +33,62 @@ public sealed partial class MainWindow : Window
             // O toast e opcional, entao uma falha do shell fica contida aqui e nao escapa para o
             // callback (por exemplo o fluxo de telemetria de bateria) que o pediu.
             page.NotificationRequested = TryNotify;
+            CreateHubFlyout(page);
         }
     }
+
+    // O flyout e a entrada principal pela bandeja: um clique no icone alterna o painel. Ele so le o
+    // hub da pagina e delega a acao de midia a ela, entao continua valendo uma unica fonte de dados.
+    private void CreateHubFlyout(MainPage page)
+    {
+        try
+        {
+            hubFlyout = new HubFlyoutWindow(page.Hub, page.ToggleHubMediaAsync);
+            hubFlyout.OpenMainRequested += (_, _) => ShowFromTray();
+            hubFlyout.DiagnosticsRequested += (_, _) => TrayDiagnostics_Click(this, new RoutedEventArgs());
+            TrayIcon.LeftClickCommand = new DelegateCommand(ToggleHubFlyout);
+            UpdateTrayToolTip(page.Hub);
+            page.Hub.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(DeviceHub.Summary))
+                {
+                    UpdateTrayToolTip(page.Hub);
+                }
+            };
+            logger.Info("App.Hub.Created");
+        }
+        catch (Exception exception)
+        {
+            // Sem o flyout a bandeja continua com "Abrir"/"Diagnosticos"; a janela principal nao depende dele.
+            hubFlyout = null;
+            logger.Error("App.Hub.CreateFailed", exception);
+        }
+    }
+
+    private void ToggleHubFlyout()
+    {
+        if (IsShuttingDown) return;
+        logger.Info("App.Tray.LeftClicked", new Dictionary<string, object?>
+        {
+            ["flyoutOpen"] = hubFlyout?.IsOpen,
+        });
+        try
+        {
+            hubFlyout?.Toggle();
+        }
+        catch (Exception exception)
+        {
+            logger.Error("App.Hub.ToggleFailed", exception);
+        }
+    }
+
+    private void UpdateTrayToolTip(DeviceHub hub)
+    {
+        try { TrayIcon.ToolTipText = $"BTHaven · {hub.Summary}"; }
+        catch (Exception exception) { logger.Error("App.Tray.ToolTipFailed", exception); }
+    }
+
+    private void TrayDevices_Click(object sender, RoutedEventArgs e) => ToggleHubFlyout();
 
     private void AppWindow_Closing(AppWindow sender, AppWindowClosingEventArgs args)
     {
@@ -66,6 +121,7 @@ public sealed partial class MainWindow : Window
 
     private void MainWindow_Closed(object sender, WindowEventArgs args)
     {
+        ShutdownHubFlyout();
         DisposeTray();
         logger.Info("App.MainWindow.Closed");
     }
@@ -92,9 +148,32 @@ public sealed partial class MainWindow : Window
         catch (Exception exception) { logger.Error("App.Tray.DiagnosticsFailed", exception); }
     }
 
-    private void ShowFromTray()
+    // Inicio no logon (StartupTask): a janela nao e ativada. O TaskbarIcon so se cria no Loaded,
+    // que nao dispara numa janela nunca exibida, entao o icone e forcado aqui (sem Efficiency Mode,
+    // como o proprio Loaded faz) e a pagina comeca a carga sem depender do Loaded dela.
+    internal void StartInBackground()
+    {
+        try
+        {
+            TrayIcon.ForceCreate(false);
+        }
+        catch (Exception exception)
+        {
+            // Sem icone a instancia continua alcancavel: abrir pelo menu Iniciar redireciona para ela.
+            logger.Error("App.Tray.CreateFailed", exception);
+        }
+
+        if (RootFrame.Content is MainPage page)
+        {
+            page.EnsureStarted();
+        }
+        logger.Info("App.MainWindow.StartedInBackground");
+    }
+
+    internal void ShowFromTray()
     {
         if (IsShuttingDown) return;
+        logger.Info("App.MainWindow.Shown");
         // Activate() nao restaura janela minimizada; sem isso, "Abrir" pela bandeja
         // parece nao fazer nada quando a janela foi minimizada em vez de escondida.
         if (AppWindow.Presenter is OverlappedPresenter presenter
@@ -160,6 +239,7 @@ public sealed partial class MainWindow : Window
                 catch (Exception exception) { logger.Error("App.Shutdown.Failed", exception); }
             }
             allowClose = true;
+            ShutdownHubFlyout();
             DisposeTray();
             Close();
             completion.TrySetResult();
@@ -168,6 +248,15 @@ public sealed partial class MainWindow : Window
         {
             completion.TrySetException(exception);
         }
+    }
+
+    private void ShutdownHubFlyout()
+    {
+        var flyout = hubFlyout;
+        hubFlyout = null;
+        if (flyout is null) return;
+        try { flyout.Shutdown(); }
+        catch (Exception exception) { logger.Error("App.Hub.ShutdownFailed", exception); }
     }
 
     private void DisposeTray()

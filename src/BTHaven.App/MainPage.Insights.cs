@@ -57,6 +57,7 @@ public sealed partial class MainPage
     {
         timeline.Add(kind, deviceId, summary, DateTimeOffset.UtcNow);
         RefreshTimelineSurface();
+        RefreshActivitySnapshot();
     }
 
     private void UpdateDefaultRenderEndpointText(AudioEndpointModel? defaultRenderEndpoint)

@@ -21,12 +21,25 @@
             <Setter Property="FontSize" Value="12" />
             <Setter Property="TextWrapping" Value="Wrap" />
         </Style>
-        <Style x:Key="SectionDivider" TargetType="Border">
-            <Setter Property="BorderBrush" Value="{ThemeResource DividerStrokeColorDefaultBrush}" />
-            <Setter Property="BorderThickness" Value="0,0,0,1" />
-            <Setter Property="Padding" Value="0,0,0,24" />
-            <Setter Property="Margin" Value="0,0,0,24" />
-            <Setter Property="HorizontalAlignment" Value="Stretch" />
+        <!-- Rotulo de cartao em caixa alta ("BATERIA", "CONEXAO"): mesma linguagem do flyout. -->
+        <Style x:Key="LabelText" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="CharacterSpacing" Value="90" />
+            <Setter Property="Foreground" Value="{ThemeResource TextFillColorTertiaryBrush}" />
+        </Style>
+        <Style x:Key="CardBorder" TargetType="Border">
+            <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+            <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="20" />
+        </Style>
+        <Style x:Key="FilterChip" TargetType="ToggleButton" BasedOn="{StaticResource DefaultToggleButtonStyle}">
+            <Setter Property="CornerRadius" Value="14" />
+            <Setter Property="Padding" Value="12,4" />
+            <Setter Property="MinHeight" Value="28" />
+            <Setter Property="FontSize" Value="12" />
         </Style>
         <Style x:Key="DetailRows" TargetType="Grid">
             <Setter Property="RowSpacing" Value="12" />
@@ -34,10 +47,7 @@
         </Style>
     </Page.Resources>
 
-    <Grid x:Name="WorkspaceRoot"
-          Padding="24,16,24,24"
-          RowDefinitions="Auto,Auto,*"
-          RowSpacing="20">
+    <Grid x:Name="WorkspaceRoot" RowDefinitions="Auto,*">
         <VisualStateManager.VisualStateGroups>
             <VisualStateGroup x:Name="LayoutStates"
                               CurrentStateChanged="LayoutStates_CurrentStateChanged">
@@ -55,25 +65,18 @@
                         <AdaptiveTrigger MinWindowWidth="720" />
                     </VisualState.StateTriggers>
                     <VisualState.Setters>
-                        <Setter Target="WorkspaceRoot.Padding" Value="18,16,18,20" />
-                        <Setter Target="WorkspaceRoot.RowSpacing" Value="12" />
-                        <Setter Target="ProductHeader.ColumnSpacing" Value="0" />
-                        <Setter Target="GlobalCommandBar.(Grid.Row)" Value="1" />
-                        <Setter Target="GlobalCommandBar.(Grid.Column)" Value="0" />
-                        <Setter Target="GlobalCommandBar.(Grid.ColumnSpan)" Value="2" />
-                        <Setter Target="GlobalCommandBar.HorizontalAlignment" Value="Stretch" />
-                        <Setter Target="DevicePaneColumn.Width" Value="360" />
-                        <Setter Target="MasterDetailRegion.ColumnSpacing" Value="12" />
+                        <Setter Target="DevicePaneColumn.Width" Value="344" />
                         <Setter Target="DevicePane.Visibility" Value="Visible" />
                         <Setter Target="SelectedDevicePane.Visibility" Value="Visible" />
-                        <Setter Target="DevicePaneHeader.Padding" Value="14,14,14,6" />
-                        <Setter Target="DeviceFilterHeader.Padding" Value="8,0,6,8" />
-                        <Setter Target="DeviceList.Margin" Value="4,0,4,4" />
-                        <Setter Target="SelectedDeviceHeader.Padding" Value="18,16,18,6" />
-                        <Setter Target="DetailSelectorBar.Margin" Value="10,0,10,4" />
-                        <Setter Target="SummaryContent.Padding" Value="18,8,18,20" />
-                        <Setter Target="AudioContent.Padding" Value="18,8,18,20" />
-                        <Setter Target="DiagnosticsContent.Padding" Value="18,8,18,20" />
+                        <Setter Target="SummaryCol2.Width" Value="0" />
+                        <Setter Target="ConnectionCard.(Grid.Column)" Value="0" />
+                        <Setter Target="ConnectionCard.(Grid.Row)" Value="1" />
+                        <Setter Target="SelectedDeviceHeader.Padding" Value="24,24,24,8" />
+                        <Setter Target="DetailSelectorBar.Margin" Value="16,0,16,0" />
+                        <Setter Target="SummaryContent.Padding" Value="24,12,24,28" />
+                        <Setter Target="AudioContent.Padding" Value="24,12,24,28" />
+                        <Setter Target="ActivityContent.Padding" Value="24,12,24,28" />
+                        <Setter Target="DiagnosticsContent.Padding" Value="24,12,24,28" />
                     </VisualState.Setters>
                 </VisualState>
                 <VisualState x:Name="CompactState">
@@ -81,273 +84,287 @@
                         <AdaptiveTrigger MinWindowWidth="0" />
                     </VisualState.StateTriggers>
                     <VisualState.Setters>
-                        <Setter Target="WorkspaceRoot.Padding" Value="12,12,12,16" />
-                        <Setter Target="WorkspaceRoot.RowSpacing" Value="10" />
-                        <Setter Target="ProductHeader.ColumnSpacing" Value="0" />
-                        <Setter Target="GlobalCommandBar.(Grid.Row)" Value="1" />
-                        <Setter Target="GlobalCommandBar.(Grid.Column)" Value="0" />
-                        <Setter Target="GlobalCommandBar.(Grid.ColumnSpan)" Value="2" />
-                        <Setter Target="GlobalCommandBar.HorizontalAlignment" Value="Stretch" />
                         <Setter Target="DevicePaneColumn.Width" Value="*" />
                         <Setter Target="DetailPaneColumn.Width" Value="0" />
-                        <Setter Target="MasterDetailRegion.ColumnSpacing" Value="0" />
                         <Setter Target="DevicePane.Visibility" Value="Visible" />
                         <Setter Target="SelectedDevicePane.Visibility" Value="Collapsed" />
                         <Setter Target="SelectedDevicePane.(Grid.Column)" Value="0" />
                         <Setter Target="CompactBackButton.Visibility" Value="Visible" />
-                        <Setter Target="DevicePaneHeader.Padding" Value="14,14,14,6" />
-                        <Setter Target="DeviceFilterHeader.Padding" Value="8,0,6,8" />
-                        <Setter Target="DeviceList.Margin" Value="4,0,4,4" />
-                        <Setter Target="SelectedDeviceHeader.Padding" Value="16,14,16,6" />
-                        <Setter Target="DetailSelectorBar.Margin" Value="8,0,8,4" />
-                        <Setter Target="SummaryContent.Padding" Value="16,8,16,20" />
-                        <Setter Target="AudioContent.Padding" Value="16,8,16,20" />
-                        <Setter Target="DiagnosticsContent.Padding" Value="16,8,16,20" />
+                        <Setter Target="SummaryCol2.Width" Value="0" />
+                        <Setter Target="ConnectionCard.(Grid.Column)" Value="0" />
+                        <Setter Target="ConnectionCard.(Grid.Row)" Value="1" />
+                        <Setter Target="SelectedDeviceHeader.Padding" Value="16,16,16,8" />
+                        <Setter Target="DetailSelectorBar.Margin" Value="8,0,8,0" />
+                        <Setter Target="SummaryContent.Padding" Value="16,12,16,24" />
+                        <Setter Target="AudioContent.Padding" Value="16,12,16,24" />
+                        <Setter Target="ActivityContent.Padding" Value="16,12,16,24" />
+                        <Setter Target="DiagnosticsContent.Padding" Value="16,12,16,24" />
+                    </VisualState.Setters>
+                </VisualState>
+            </VisualStateGroup>
+
+            <!-- A terceira coluna do resumo so aparece quando a janela realmente tem espaco;
+                 abaixo de 1500 ela deixaria os dois cartoes principais estreitos demais. -->
+            <VisualStateGroup x:Name="SummaryWidthStates">
+                <VisualState x:Name="ThreeColumnSummary">
+                    <VisualState.StateTriggers>
+                        <AdaptiveTrigger MinWindowWidth="1500" />
+                    </VisualState.StateTriggers>
+                    <VisualState.Setters>
+                        <Setter Target="SummaryCol3.Width" Value="*" />
+                        <Setter Target="ActivitySnapshotCard.Visibility" Value="Visible" />
+                    </VisualState.Setters>
+                </VisualState>
+                <VisualState x:Name="TwoColumnSummary">
+                    <VisualState.StateTriggers>
+                        <AdaptiveTrigger MinWindowWidth="0" />
+                    </VisualState.StateTriggers>
+                    <VisualState.Setters>
+                        <Setter Target="SummaryCol3.Width" Value="0" />
+                        <Setter Target="ActivitySnapshotCard.Visibility" Value="Collapsed" />
                     </VisualState.Setters>
                 </VisualState>
             </VisualStateGroup>
         </VisualStateManager.VisualStateGroups>
 
-        <Grid x:Name="ProductHeader"
-              Grid.Row="0"
-              ColumnDefinitions="*,Auto"
-              RowDefinitions="Auto,Auto"
-              ColumnSpacing="16">
-            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="16" VerticalAlignment="Center">
-                <Image Source="Assets/Square44x44Logo.scale-200.png"
-                       Width="48" Height="48" AutomationProperties.AccessibilityView="Raw" />
-                <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
-                    <TextBlock Text="Bluetooth Hub"
-                               Style="{StaticResource TitleTextBlockStyle}"
-                               AutomationProperties.HeadingLevel="Level1" />
-                    <TextBlock Text="Dispositivos, bateria e áudio em um só lugar."
-                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                               TextWrapping="Wrap" />
-                </StackPanel>
-            </Grid>
-            <CommandBar x:Name="GlobalCommandBar"
-                        Grid.Column="1"
-                        DefaultLabelPosition="Right"
-                        IsDynamicOverflowEnabled="True"
-                        Background="Transparent">
-                <AppBarButton x:Name="LogsButton"
-                              Label="Logs"
-                              Click="LogsButton_Click"
-                              AutomationProperties.Name="Abrir logs">
-                    <AppBarButton.Icon>
-                        <FontIcon Glyph="&#xE8A5;" />
-                    </AppBarButton.Icon>
-                </AppBarButton>
-                <AppBarButton x:Name="DiagnosticsButton"
-                              Label="Diagnósticos"
-                              Click="DiagnosticsButton_Click"
-                              AutomationProperties.Name="Abrir diagnósticos">
-                    <AppBarButton.Icon>
-                        <FontIcon Glyph="&#xE9D9;" />
-                    </AppBarButton.Icon>
-                </AppBarButton>
-                <AppBarButton x:Name="SettingsButton"
-                              Label="Configurações"
-                              Click="SettingsButton_Click"
-                              AutomationProperties.Name="Abrir configurações">
-                    <AppBarButton.Icon>
-                        <FontIcon Glyph="&#xE713;" />
-                    </AppBarButton.Icon>
-                </AppBarButton>
-            </CommandBar>
-        </Grid>
-
+        <!-- Avisos operacionais: so aparecem quando ha algo a dizer (ver MainPage.Status.cs). -->
         <InfoBar x:Name="StatusInfoBar"
-                 Grid.Row="1"
-                 IsOpen="True"
-                 IsClosable="False"
+                 Grid.Row="0"
+                 Margin="16,0,16,8"
+                 IsOpen="False"
+                 IsClosable="True"
                  Severity="Informational"
-                 Message="Aguardando enumeração dos dispositivos emparelhados..."
                  AutomationProperties.LiveSetting="Polite" />
 
-        <Grid x:Name="MasterDetailRegion"
-              Grid.Row="2"
-              ColumnSpacing="18">
+        <Grid x:Name="MasterDetailRegion" Grid.Row="1">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition x:Name="DevicePaneColumn" Width="360" />
+                <ColumnDefinition x:Name="DevicePaneColumn" Width="380" />
                 <ColumnDefinition x:Name="DetailPaneColumn" Width="*" />
             </Grid.ColumnDefinitions>
-            <Border x:Name="DevicePane"
-                    Grid.Column="0"
-                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                BorderThickness="1"
-                CornerRadius="8">
-                <Grid RowDefinitions="Auto,Auto,*">
-                    <Grid x:Name="DevicePaneHeader"
-                      Padding="20,20,20,12"
-                          ColumnDefinitions="*,Auto">
-                        <TextBlock Text="Dispositivos"
-                                   FontSize="18"
-                                   FontWeight="SemiBold"
-                                   AutomationProperties.HeadingLevel="Level2" />
-                        <TextBlock x:Name="DeviceCountText"
-                                   Grid.Column="1"
-                                   Style="{StaticResource CaptionText}"
-                                   VerticalAlignment="Center" />
-                    </Grid>
-                    <Grid x:Name="DeviceFilterHeader"
-                          Grid.Row="1"
-                      Padding="16,0,16,16"
-                          RowDefinitions="Auto,Auto"
-                          RowSpacing="8"
-                          ColumnDefinitions="*,Auto"
-                          ColumnSpacing="8">
-                        <TextBox x:Name="SearchBox"
-                                 Grid.Row="0"
-                                 Grid.ColumnSpan="2"
-                                 PlaceholderText="Buscar por nome, apelido, id ou endereço"
-                                 TextChanged="SearchBox_TextChanged"
-                                 AutomationProperties.Name="Buscar dispositivos" />
-                        <ComboBox x:Name="FilterComboBox"
-                                  Grid.Row="1"
-                                  Header="Filtrar dispositivos"
-                                  HorizontalAlignment="Stretch"
-                                  SelectionChanged="FilterComboBox_SelectionChanged"
-                                  AutomationProperties.Name="Filtrar dispositivos Bluetooth">
-                            <ComboBoxItem Content="Todos" Tag="All" />
-                            <ComboBoxItem Content="Conectados" Tag="Connected" />
-                            <ComboBoxItem Content="Emparelhados" Tag="Paired" />
-                            <ComboBoxItem Content="Bluetooth LE" Tag="Ble" />
-                            <ComboBoxItem Content="Bluetooth Classic" Tag="Classic" />
-                            <ComboBoxItem Content="Áudio" Tag="Audio" />
-                            <ComboBoxItem Content="Smartphones" Tag="Smartphones" />
-                            <ComboBoxItem Content="Periféricos" Tag="Peripherals" />
-                        </ComboBox>
-                        <AppBarButton x:Name="RefreshButton"
-                                  ToolTipService.ToolTip="Atualizar dispositivos (F5)"
-                                      Grid.Row="1"
-                                      Grid.Column="1"
-                                      Icon="Refresh"
-                                      Label="Atualizar"
-                                      Click="RefreshButton_Click"
-                                      VerticalAlignment="Bottom"
-                                      AutomationProperties.Name="Atualizar dispositivos Bluetooth">
-                            <AppBarButton.KeyboardAccelerators>
-                                <KeyboardAccelerator Key="F5" />
-                            </AppBarButton.KeyboardAccelerators>
-                        </AppBarButton>
-                    </Grid>
-                    <Grid Grid.Row="2">
-                        <ListView x:Name="DeviceList"
-                          Margin="8,0,8,8"
-                                  SelectionMode="Single"
-                                  SelectionChanged="DeviceList_SelectionChanged"
-                                  AutomationProperties.Name="Dispositivos Bluetooth">
-                    <ListView.ItemContainerStyle>
-                        <Style TargetType="ListViewItem">
-                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                            <Setter Property="Padding" Value="0" />
-                            <Setter Property="Margin" Value="0,0,0,4" />
-                            <Setter Property="CornerRadius" Value="6" />
-                        </Style>
-                    </ListView.ItemContainerStyle>
-                            <ListView.ItemTemplate>
-                                <DataTemplate>
-                            <Grid Padding="12"
-                                  ColumnDefinitions="40,*,Auto"
-                                  RowDefinitions="Auto,Auto"
-                                  ColumnSpacing="12"
-                                  RowSpacing="10"
-                                  AutomationProperties.Name="{Binding TelemetryAutomationText}">
-                                <Border Width="40" Height="40"
-                                        CornerRadius="8"
-                                        Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                                        VerticalAlignment="Top">
-                                    <FontIcon Glyph="{Binding IconGlyph}" FontSize="20" />
-                                </Border>
-                                <StackPanel Grid.Column="1" Spacing="3">
-                                    <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <TextBlock Text="{Binding PreferenceGlyph}"
-                                                   FontFamily="Segoe Fluent Icons"
-                                                   FontSize="12"
-                                                   VerticalAlignment="Center"
-                                                   Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
-                                                   AutomationProperties.Name="{Binding PreferenceAutomationText}" />
-                                        <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold"
-                                                   TextTrimming="CharacterEllipsis"
-                                                   ToolTipService.ToolTip="{Binding DisplayName}" />
-                                    </StackPanel>
-                                    <TextBlock Text="{Binding Summary}" Style="{StaticResource CaptionText}"
-                                               MaxLines="2" TextTrimming="CharacterEllipsis" />
-                                    <TextBlock Text="{Binding StatusText}"
-                                               FontSize="12"
-                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                               Visibility="{Binding IsConnected, Converter={StaticResource BoolToVisibility}, ConverterParameter=invert}" />
-                                    <TextBlock Text="{Binding StatusText}"
-                                               FontSize="12"
-                                               Foreground="{ThemeResource SystemFillColorSuccessBrush}"
-                                               Visibility="{Binding IsConnected, Converter={StaticResource BoolToVisibility}}" />
-                                </StackPanel>
-                                <Button Grid.Column="2"
-                                        VerticalAlignment="Top"
-                                        Padding="6,2,6,2"
-                                        Background="Transparent"
-                                        BorderThickness="0"
-                                        Click="DeviceRowMore_Click"
-                                        AutomationProperties.Name="Mais opções deste dispositivo">
-                                    <FontIcon Glyph="&#xE712;" FontSize="14" />
-                                </Button>
-                                <Grid Grid.Row="1" Grid.ColumnSpan="3"
-                                      ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                                    <StackPanel Spacing="2" VerticalAlignment="Center">
-                                        <TextBlock Text="{Binding BatteryText}" Style="{StaticResource CaptionText}"
-                                                   TextTrimming="CharacterEllipsis" MaxLines="1"
-                                                   ToolTipService.ToolTip="{Binding BatteryText}" />
-                                        <TextBlock Text="{Binding TelemetryText}" Style="{StaticResource CaptionText}"
-                                                   TextTrimming="CharacterEllipsis" MaxLines="1"
-                                                   ToolTipService.ToolTip="{Binding TelemetryText}" />
-                                    </StackPanel>
-                                    <!-- O estado do switch vem só do modelo da linha: a página
-                                         nunca escreve IsOn/IsEnabled no controle, porque um
-                                         valor local venceria o binding de uma via. -->
-                                    <ToggleSwitch Grid.Column="1"
-                                                  IsOn="{Binding MediaEnabled, Mode=OneWay}"
-                                                  IsEnabled="{Binding MediaToggleEnabled, Mode=OneWay}"
-                                                  Toggled="MediaToggleSwitch_Toggled"
-                                                  OnContent="Áudio ativo" OffContent="Áudio"
-                                                  AutomationProperties.Name="{Binding MediaAutomationName}" />
-                                </Grid>
-                                    </Grid>
-                                </DataTemplate>
-                            </ListView.ItemTemplate>
-                        </ListView>
-                        <StackPanel x:Name="EmptyState"
-                                    Margin="28"
-                                    HorizontalAlignment="Center"
-                                    VerticalAlignment="Center"
-                                    Spacing="14"
-                                    MaxWidth="270">
-                            <FontIcon Glyph="&#xE702;" FontSize="34" HorizontalAlignment="Center" Opacity="0.6" />
-                            <TextBlock Text="Nenhum dispositivo corresponde ao filtro atual."
-                                       TextAlignment="Center"
-                                       TextWrapping="Wrap"
-                                       Opacity="0.72"
-                                       AutomationProperties.HeadingLevel="Level3" />
-                            <TextBlock Text="Emparelhe um dispositivo no Windows ou escolha outro filtro."
-                                       TextAlignment="Center"
-                                       TextWrapping="Wrap"
-                                       Style="{StaticResource CaptionText}" />
-                        </StackPanel>
-                    </Grid>
-                </Grid>
-            </Border>
 
+            <!-- ===================== Lista de dispositivos ===================== -->
+            <Grid x:Name="DevicePane"
+                  Grid.Column="0"
+                  Padding="14,4,12,12"
+                  RowDefinitions="Auto,Auto,Auto,*,Auto"
+                  RowSpacing="12">
+
+                <Grid x:Name="DevicePaneHeader" ColumnDefinitions="*,Auto,Auto" Padding="6,0,0,0" ColumnSpacing="8">
+                    <TextBlock Text="Dispositivos"
+                               FontSize="20"
+                               FontWeight="SemiBold"
+                               VerticalAlignment="Center"
+                               AutomationProperties.HeadingLevel="Level1" />
+                    <TextBlock x:Name="DeviceCountText"
+                               Grid.Column="1"
+                               Style="{StaticResource CaptionText}"
+                               VerticalAlignment="Center" />
+                    <Button x:Name="RefreshButton"
+                            Grid.Column="2"
+                            Style="{StaticResource SubtleButtonStyle}"
+                            Click="RefreshButton_Click"
+                            ToolTipService.ToolTip="Atualizar dispositivos (F5)"
+                            AutomationProperties.Name="Atualizar dispositivos Bluetooth">
+                        <FontIcon Glyph="&#xE72C;" FontSize="16" />
+                        <Button.KeyboardAccelerators>
+                            <KeyboardAccelerator Key="F5" />
+                        </Button.KeyboardAccelerators>
+                    </Button>
+                </Grid>
+
+                <TextBox x:Name="SearchBox"
+                         Grid.Row="1"
+                         PlaceholderText="Buscar por nome, apelido ou endereço"
+                         TextChanged="SearchBox_TextChanged"
+                         AutomationProperties.Name="Buscar dispositivos" />
+
+                <StackPanel x:Name="DeviceFilterHeader"
+                            Grid.Row="2"
+                            Orientation="Horizontal"
+                            Spacing="8"
+                            Padding="2,0,0,0">
+                    <ToggleButton x:Name="FilterConnectedChip"
+                                  Content="Conectados"
+                                  Tag="Connected"
+                                  Style="{StaticResource FilterChip}"
+                                  Click="FilterChip_Click" />
+                    <ToggleButton x:Name="FilterAllChip"
+                                  Content="Todos"
+                                  Tag="All"
+                                  Style="{StaticResource FilterChip}"
+                                  Click="FilterChip_Click" />
+                    <DropDownButton x:Name="MoreFiltersButton"
+                                    Content="Mais filtros"
+                                    CornerRadius="14"
+                                    Padding="12,4"
+                                    MinHeight="28"
+                                    FontSize="12"
+                                    AutomationProperties.Name="Mais filtros de dispositivos">
+                        <DropDownButton.Flyout>
+                            <MenuFlyout>
+                                <RadioMenuFlyoutItem GroupName="DeviceFilter" Text="Emparelhados" Tag="Paired" Click="MoreFilter_Click" />
+                                <RadioMenuFlyoutItem GroupName="DeviceFilter" Text="Smartphones" Tag="Smartphones" Click="MoreFilter_Click" />
+                                <RadioMenuFlyoutItem GroupName="DeviceFilter" Text="Áudio" Tag="Audio" Click="MoreFilter_Click" />
+                                <RadioMenuFlyoutItem GroupName="DeviceFilter" Text="Periféricos" Tag="Peripherals" Click="MoreFilter_Click" />
+                                <MenuFlyoutSeparator />
+                                <RadioMenuFlyoutItem GroupName="DeviceFilter" Text="Bluetooth LE" Tag="Ble" Click="MoreFilter_Click" />
+                                <RadioMenuFlyoutItem GroupName="DeviceFilter" Text="Bluetooth Classic" Tag="Classic" Click="MoreFilter_Click" />
+                            </MenuFlyout>
+                        </DropDownButton.Flyout>
+                    </DropDownButton>
+                </StackPanel>
+
+                <Grid Grid.Row="3">
+                    <ListView x:Name="DeviceList"
+                              SelectionMode="Single"
+                              SelectionChanged="DeviceList_SelectionChanged"
+                              AutomationProperties.Name="Dispositivos Bluetooth">
+                        <ListView.ItemContainerStyle>
+                            <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                <Setter Property="Padding" Value="0" />
+                                <Setter Property="Margin" Value="0,0,0,2" />
+                                <Setter Property="CornerRadius" Value="8" />
+                            </Style>
+                        </ListView.ItemContainerStyle>
+                        <ListView.ItemTemplate>
+                            <DataTemplate>
+                                <!-- Mesma linha do flyout: avatar, nome, estado e bateria com motivo. Duas
+                                     fileiras: nome + medidor em cima, estado + nota embaixo, para que o
+                                     bloco de bateria nao esprema o nome em larguras menores. -->
+                                <Grid Padding="12,10"
+                                      ColumnDefinitions="40,*"
+                                      ColumnSpacing="12"
+                                      AutomationProperties.Name="{Binding TelemetryAutomationText}">
+                                    <Border Width="40" Height="40"
+                                            CornerRadius="20"
+                                            Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                                            VerticalAlignment="Center">
+                                        <FontIcon Glyph="{Binding IconGlyph}" FontSize="18" />
+                                    </Border>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                <TextBlock Text="{Binding PreferenceGlyph}"
+                                                           FontFamily="Segoe Fluent Icons"
+                                                           FontSize="12"
+                                                           VerticalAlignment="Center"
+                                                           Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                                           AutomationProperties.Name="{Binding PreferenceAutomationText}" />
+                                                <TextBlock Text="{Binding DisplayName}"
+                                                           FontWeight="SemiBold"
+                                                           MaxLines="1"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           ToolTipService.ToolTip="{Binding DisplayName}" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="7">
+                                                <FontIcon Glyph="&#xE945;"
+                                                          FontSize="11"
+                                                          Foreground="{ThemeResource SystemFillColorSuccessBrush}"
+                                                          Visibility="{Binding BatteryIsCharging, Converter={StaticResource BoolToVisibility}}" />
+                                                <local:BatteryMeter Fraction="{Binding BatteryFraction}"
+                                                                    Level="{Binding BatteryLevel}" />
+                                                <TextBlock Text="{Binding BatteryValueText}"
+                                                           FontWeight="SemiBold"
+                                                           VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Grid>
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                <Ellipse Width="7" Height="7"
+                                                         VerticalAlignment="Center"
+                                                         Fill="{ThemeResource SystemFillColorSuccessBrush}"
+                                                         Visibility="{Binding IsConnected, Converter={StaticResource BoolToVisibility}}" />
+                                                <Ellipse Width="7" Height="7"
+                                                         VerticalAlignment="Center"
+                                                         Fill="{ThemeResource TextFillColorTertiaryBrush}"
+                                                         Visibility="{Binding IsConnected, Converter={StaticResource BoolToVisibility}, ConverterParameter=invert}" />
+                                                <TextBlock Text="{Binding StatusText}"
+                                                           FontSize="12"
+                                                           MaxLines="1"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            </StackPanel>
+                                            <TextBlock Grid.Column="1"
+                                                       Text="{Binding BatteryNote}"
+                                                       FontSize="11"
+                                                       MaxLines="1"
+                                                       VerticalAlignment="Center"
+                                                       Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                                       ToolTipService.ToolTip="{Binding BatteryNote}" />
+                                        </Grid>
+                                    </StackPanel>
+                                </Grid>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                    <StackPanel x:Name="EmptyState"
+                                Margin="28"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                Spacing="14"
+                                MaxWidth="270">
+                        <FontIcon Glyph="&#xE702;" FontSize="34" HorizontalAlignment="Center" Opacity="0.6" />
+                        <TextBlock Text="Nenhum dispositivo corresponde ao filtro atual."
+                                   TextAlignment="Center"
+                                   TextWrapping="Wrap"
+                                   Opacity="0.72"
+                                   AutomationProperties.HeadingLevel="Level3" />
+                        <TextBlock Text="Emparelhe um dispositivo no Windows ou escolha outro filtro."
+                                   TextAlignment="Center"
+                                   TextWrapping="Wrap"
+                                   Style="{StaticResource CaptionText}" />
+                    </StackPanel>
+                </Grid>
+
+                <StackPanel Grid.Row="4"
+                            Orientation="Horizontal"
+                            Spacing="2"
+                            Padding="0,8,0,0">
+                    <Button x:Name="LogsButton"
+                            Style="{StaticResource SubtleButtonStyle}"
+                            Click="LogsButton_Click"
+                            AutomationProperties.Name="Abrir logs">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE8A5;" FontSize="14" />
+                            <TextBlock Text="Logs" FontSize="12" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="DiagnosticsButton"
+                            Style="{StaticResource SubtleButtonStyle}"
+                            Click="DiagnosticsButton_Click"
+                            AutomationProperties.Name="Abrir diagnósticos">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE9D9;" FontSize="14" />
+                            <TextBlock Text="Diagnóstico" FontSize="12" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="SettingsButton"
+                            Style="{StaticResource SubtleButtonStyle}"
+                            Click="SettingsButton_Click"
+                            AutomationProperties.Name="Abrir configurações">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE713;" FontSize="14" />
+                            <TextBlock Text="Ajustes" FontSize="12" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </Grid>
+
+            <!-- ===================== Detalhe do dispositivo ===================== -->
             <Border x:Name="SelectedDevicePane"
                     Grid.Column="1"
-                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    Background="{ThemeResource LayerOnMicaBaseAltFillColorDefaultBrush}"
                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                    BorderThickness="1"
-                CornerRadius="8">
+                    BorderThickness="1,1,0,0"
+                    CornerRadius="8,0,0,0">
+                <!-- O DataContext e a linha (DeviceRowViewModel) do dispositivo selecionado: a acao
+                     principal e o switch de audio deste painel so exibem o estado do modelo, como
+                     na lista e no flyout; a pagina nunca escreve IsOn/IsEnabled. -->
                 <Grid RowDefinitions="Auto,Auto,*">
                     <StackPanel x:Name="SelectedDeviceHeader"
-                            Padding="24,24,24,16"
-                            Spacing="12">
+                                Padding="40,28,40,12"
+                                Spacing="12">
                         <Button x:Name="CompactBackButton"
                                 Visibility="Collapsed"
                                 Click="CompactBackButton_Click"
@@ -358,58 +375,93 @@
                             </Button.KeyboardAccelerators>
                             <StackPanel Orientation="Horizontal" Spacing="8">
                                 <FontIcon Glyph="&#xE72B;" FontSize="14" />
-                                <TextBlock Text="Voltar" />
+                                <TextBlock Text="Dispositivos" />
                             </StackPanel>
                         </Button>
-                        <ContentControl x:Name="SelectedDeviceHeading"
-                                        IsTabStop="True"
-                                        HorizontalContentAlignment="Stretch"
-                                        AutomationProperties.Name="{Binding Text, ElementName=SelectedDeviceName}"
-                                        AutomationProperties.HeadingLevel="Level2">
-                            <TextBlock x:Name="SelectedDeviceName"
-                                       Text="Selecione um dispositivo"
-                                       FontSize="26"
-                                       FontWeight="SemiBold"
-                                       TextTrimming="CharacterEllipsis" />
-                        </ContentControl>
-                        <TextBlock x:Name="SelectedDeviceSubtitle"
-                                   Text="Escolha um dispositivo na lista para consultar seus detalhes e controles de áudio."
-                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                   TextWrapping="Wrap" />
-                        <Grid x:Name="SelectedDeviceStatus" Visibility="Collapsed" ColumnDefinitions="Auto,*"
-                              RowDefinitions="Auto,Auto"
-                              ColumnSpacing="16"
-                              RowSpacing="8">
-                            <TextBlock Text="Estado"
-                                       Style="{StaticResource CaptionText}"
-                                       VerticalAlignment="Center" />
-                            <TextBlock x:Name="ConnectionStateText"
-                                       Grid.Column="1"
-                                       Text="—"
-                                       TextWrapping="Wrap"
-                                       VerticalAlignment="Center" />
-                            <TextBlock Grid.Row="1"
-                                       Text="Endpoint preferido"
-                                       Style="{StaticResource CaptionText}"
-                                       VerticalAlignment="Center" />
-                            <TextBlock x:Name="ConnectionTransportText"
-                                       Grid.Row="1"
-                                       Grid.Column="1"
-                                       Text="—"
-                                       TextWrapping="Wrap"
-                                       VerticalAlignment="Center" />
+
+                        <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="16">
+                            <Border Width="64" Height="64"
+                                    CornerRadius="32"
+                                    Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                                    VerticalAlignment="Center">
+                                <FontIcon Glyph="{Binding IconGlyph}"
+                                          FontSize="28"
+                                          Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                            </Border>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4">
+                                <ContentControl x:Name="SelectedDeviceHeading"
+                                                IsTabStop="True"
+                                                HorizontalContentAlignment="Stretch"
+                                                AutomationProperties.Name="{Binding Text, ElementName=SelectedDeviceName}"
+                                                AutomationProperties.HeadingLevel="Level2">
+                                    <TextBlock x:Name="SelectedDeviceName"
+                                               Text="Selecione um dispositivo"
+                                               FontSize="28"
+                                               FontWeight="SemiBold"
+                                               TextTrimming="CharacterEllipsis" />
+                                </ContentControl>
+                                <StackPanel x:Name="SelectedDeviceStatus"
+                                            Orientation="Horizontal"
+                                            Spacing="7"
+                                            Visibility="Collapsed">
+                                    <Ellipse x:Name="ConnectionDotOn"
+                                             Width="8" Height="8"
+                                             VerticalAlignment="Center"
+                                             Fill="{ThemeResource SystemFillColorSuccessBrush}"
+                                             Visibility="Collapsed" />
+                                    <Ellipse x:Name="ConnectionDotOff"
+                                             Width="8" Height="8"
+                                             VerticalAlignment="Center"
+                                             Fill="{ThemeResource TextFillColorTertiaryBrush}"
+                                             Visibility="Collapsed" />
+                                    <TextBlock x:Name="ConnectionStateText"
+                                               Text="—"
+                                               TextWrapping="Wrap"
+                                               VerticalAlignment="Center" />
+                                </StackPanel>
+                                <TextBlock x:Name="SelectedDeviceSubtitle"
+                                           Text="Escolha um dispositivo na lista para ver a bateria, o áudio e os detalhes."
+                                           Style="{StaticResource CaptionText}"
+                                           FontSize="13" />
+                            </StackPanel>
+                            <Button x:Name="PrimaryActionButton"
+                                    Grid.Column="2"
+                                    VerticalAlignment="Center"
+                                    Style="{StaticResource AccentButtonStyle}"
+                                    Content="{Binding PrimaryActionLabel}"
+                                    IsEnabled="{Binding MediaToggleEnabled}"
+                                    Visibility="{Binding ShowAccentAction, Converter={StaticResource BoolToVisibility}, FallbackValue=Collapsed}"
+                                    Click="PrimaryAction_Click" />
+                            <Button x:Name="QuietActionButton"
+                                    Grid.Column="2"
+                                    VerticalAlignment="Center"
+                                    Content="{Binding PrimaryActionLabel}"
+                                    IsEnabled="{Binding MediaToggleEnabled}"
+                                    Visibility="{Binding ShowQuietAction, Converter={StaticResource BoolToVisibility}, FallbackValue=Collapsed}"
+                                    Click="PrimaryAction_Click" />
+                            <Button x:Name="DeviceMoreButton"
+                                    Grid.Column="3"
+                                    VerticalAlignment="Center"
+                                    Visibility="Collapsed"
+                                    Style="{StaticResource SubtleButtonStyle}"
+                                    Click="DeviceRowMore_Click"
+                                    ToolTipService.ToolTip="Fixar, favoritar ou dar apelido"
+                                    AutomationProperties.Name="Mais opções do dispositivo">
+                                <FontIcon Glyph="&#xE712;" FontSize="16" />
+                            </Button>
                         </Grid>
                     </StackPanel>
 
                     <SelectorBar x:Name="DetailSelectorBar"
                                  Grid.Row="1"
                                  Visibility="Collapsed"
-                             Margin="16,0,16,0"
+                                 Margin="32,0,32,0"
                                  SelectionChanged="DetailSelectorBar_SelectionChanged"
                                  AutomationProperties.Name="Informações do dispositivo selecionado">
-                        <SelectorBarItem x:Name="SummarySelectorItem" Text="Resumo" />
+                        <SelectorBarItem x:Name="SummarySelectorItem" Text="Visão geral" />
                         <SelectorBarItem x:Name="AudioSelectorItem" Text="Áudio" />
-                        <SelectorBarItem x:Name="DiagnosticsSelectorItem" Text="Diagnóstico" />
+                        <SelectorBarItem x:Name="ActivitySelectorItem" Text="Atividade" />
+                        <SelectorBarItem x:Name="DiagnosticsSelectorItem" Text="Avançado" />
                     </SelectorBar>
 
                     <StackPanel x:Name="SelectionEmptyState" Grid.Row="2"
@@ -425,180 +477,501 @@
                                    TextAlignment="Center" TextWrapping="Wrap"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     </StackPanel>
+
                     <Grid x:Name="DeviceDetailContent" Grid.Row="2" Visibility="Collapsed">
+
+                        <!-- ============ Visao geral ============ -->
                         <ScrollViewer x:Name="SummaryView"
                                       VerticalScrollBarVisibility="Auto"
                                       HorizontalScrollBarVisibility="Disabled">
                             <StackPanel x:Name="SummaryContent"
-                                Padding="24"
-                                Spacing="0">
-                        <Border Style="{StaticResource SectionDivider}">
-                            <StackPanel Spacing="12">
-                                <TextBlock Text="Conexão" Style="{StaticResource SectionHeading}" />
-                        <Grid ColumnDefinitions="160,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" Style="{StaticResource DetailRows}">
-                                    <TextBlock Text="Transporte agregado" Style="{StaticResource CaptionText}" />
-                                    <TextBlock x:Name="TransportText" Grid.Column="1" Text="—" TextWrapping="Wrap" />
-                                    <TextBlock Grid.Row="1" Text="RSSI" Style="{StaticResource CaptionText}" />
-                                    <TextBlock x:Name="RssiText" Grid.Row="1" Grid.Column="1" Text="—" TextWrapping="Wrap" />
-                                    <TextBlock Grid.Row="2" Text="Observado" Style="{StaticResource CaptionText}" />
-                                    <TextBlock x:Name="DeviceObservedText" Grid.Row="2" Grid.Column="1" Text="—" TextWrapping="Wrap" />
-                                    <TextBlock Grid.Row="3" Text="Endereço" Style="{StaticResource CaptionText}" />
-                                    <TextBlock x:Name="AddressText" Grid.Row="3" Grid.Column="1" Text="—" TextWrapping="Wrap" />
-                                    <TextBlock Grid.Row="4" Text="ContainerId" Style="{StaticResource CaptionText}" />
-                                    <TextBlock x:Name="ContainerIdText" Grid.Row="4" Grid.Column="1" Text="—" TextWrapping="Wrap" />
-                                </Grid>
-                            </StackPanel>
-                        </Border>
-                        <Border Style="{StaticResource SectionDivider}">
-                            <StackPanel Spacing="12">
+                                        Padding="40,16,40,32"
+                                        Spacing="16"
+                                        MaxWidth="1440"
+                                        HorizontalAlignment="Center">
 
-                                <TextBlock Text="Bateria" Style="{StaticResource SectionHeading}" />
-                        <Grid ColumnDefinitions="160,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" Style="{StaticResource DetailRows}">
-                                    <TextBlock Text="Estado" Style="{StaticResource CaptionText}" />
-                                    <TextBlock x:Name="BatteryText" Grid.Column="1" Text="—" TextWrapping="Wrap" />
-                                    <TextBlock Grid.Row="1" Text="Consulta" Style="{StaticResource CaptionText}" />
-                                    <TextBlock x:Name="BatteryTelemetryStatusText" Grid.Row="1" Grid.Column="1" Text="—" TextWrapping="Wrap" />
-                                    <TextBlock Grid.Row="2" Text="Fonte" Style="{StaticResource CaptionText}" />
-                                    <TextBlock x:Name="BatterySourceText" Grid.Row="2" Grid.Column="1" Text="—" TextWrapping="Wrap" />
-                                    <TextBlock Grid.Row="3" Text="Confiança" Style="{StaticResource CaptionText}" />
-                                    <TextBlock x:Name="BatteryConfidenceText" Grid.Row="3" Grid.Column="1" Text="—" TextWrapping="Wrap" />
-                                    <TextBlock Grid.Row="4" Text="Observação" Style="{StaticResource CaptionText}" />
-                                    <TextBlock x:Name="BatteryObservedText" Grid.Row="4" Grid.Column="1" Text="—" TextWrapping="Wrap" />
-                                </Grid>
-                            </StackPanel>
-                        </Border>
-                        <StackPanel Spacing="12">
+                                <Grid x:Name="SummaryCards" ColumnSpacing="16" RowSpacing="16">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition x:Name="SummaryCol2" Width="*" />
+                                        <ColumnDefinition x:Name="SummaryCol3" Width="0" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
 
-                                <TextBlock Text="Capacidades observadas" Style="{StaticResource SectionHeading}" />
-                                <TextBlock x:Name="CapabilitiesText" Text="—" TextWrapping="Wrap" />
-                        </StackPanel>
+                                    <!-- Bateria: valor, motivo quando nao ha valor e proximo passo. -->
+                                    <Border x:Name="BatteryCard" Style="{StaticResource CardBorder}">
+                                        <StackPanel Spacing="14">
+                                            <TextBlock Text="BATERIA" Style="{StaticResource LabelText}" />
+                                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="16">
+                                                <Viewbox x:Name="BatteryMeterHost" Width="68" Height="29" VerticalAlignment="Center">
+                                                    <local:BatteryMeter x:Name="BatteryCardMeter" />
+                                                </Viewbox>
+                                                <StackPanel Grid.Column="1"
+                                                            Orientation="Horizontal"
+                                                            Spacing="8"
+                                                            VerticalAlignment="Center">
+                                                    <FontIcon x:Name="BatteryChargingIcon"
+                                                              Glyph="&#xE945;"
+                                                              FontSize="18"
+                                                              Foreground="{ThemeResource SystemFillColorSuccessBrush}"
+                                                              Visibility="Collapsed" />
+                                                    <TextBlock x:Name="BatteryValueText"
+                                                               Text="—"
+                                                               FontSize="34"
+                                                               FontWeight="SemiBold" />
+                                                    <ProgressRing x:Name="BatteryProgressRing"
+                                                                  Width="20" Height="20"
+                                                                  IsActive="False"
+                                                                  Visibility="Collapsed"
+                                                                  AutomationProperties.Name="Consultando a bateria" />
+                                                </StackPanel>
+                                            </Grid>
+                                            <StackPanel Spacing="6">
+                                                <TextBlock x:Name="BatteryHeadlineText"
+                                                           FontSize="15"
+                                                           FontWeight="SemiBold"
+                                                           TextWrapping="Wrap" />
+                                                <TextBlock x:Name="BatteryExplanationText"
+                                                           TextWrapping="Wrap"
+                                                           FontSize="13"
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            </StackPanel>
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <Button x:Name="BatteryActionButton"
+                                                        Visibility="Collapsed"
+                                                        Click="BatteryActionButton_Click" />
+                                                <HyperlinkButton x:Name="BatteryWhyButton"
+                                                                 Content="Por que isso acontece?"
+                                                                 Visibility="Collapsed"
+                                                                 Click="BatteryWhyButton_Click" />
+                                            </StackPanel>
+                                            <Border x:Name="BatteryWhyPanel"
+                                                    Visibility="Collapsed"
+                                                    Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                                                    CornerRadius="6"
+                                                    Padding="14,12">
+                                                <TextBlock x:Name="BatteryWhyText"
+                                                           TextWrapping="Wrap"
+                                                           FontSize="13"
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            </Border>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Border x:Name="ConnectionCard"
+                                            Grid.Column="1"
+                                            Style="{StaticResource CardBorder}">
+                                        <StackPanel Spacing="14">
+                                            <TextBlock Text="CONEXÃO" Style="{StaticResource LabelText}" />
+                                            <Grid ColumnDefinitions="Auto,*" Style="{StaticResource DetailRows}" RowSpacing="10">
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                </Grid.RowDefinitions>
+                                                <TextBlock Text="Sinal" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                <TextBlock x:Name="RssiText" Grid.Column="1" Text="—" TextWrapping="Wrap" HorizontalAlignment="Right" />
+                                                <TextBlock Grid.Row="1" Text="Tipo" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                <TextBlock x:Name="TransportText" Grid.Row="1" Grid.Column="1" Text="—" TextWrapping="Wrap" HorizontalAlignment="Right" />
+                                                <TextBlock Grid.Row="2" Text="Observado" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                <TextBlock x:Name="DeviceObservedText" Grid.Row="2" Grid.Column="1" Text="—" TextWrapping="Wrap" HorizontalAlignment="Right" />
+                                            </Grid>
+                                            <HyperlinkButton Content="Ver detalhes técnicos"
+                                                             Padding="0"
+                                                             Click="TechnicalDetailsLink_Click" />
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- Terceira coluna (>=1500 px): a atividade recente do
+                                         dispositivo selecionado, com atalho para a aba completa. -->
+                                    <Border x:Name="ActivitySnapshotCard"
+                                            Grid.Column="2"
+                                            Visibility="Collapsed"
+                                            Style="{StaticResource CardBorder}">
+                                        <StackPanel Spacing="12">
+                                            <TextBlock Text="ATIVIDADE" Style="{StaticResource LabelText}" />
+                                            <TextBlock x:Name="ActivitySnapshotText"
+                                                       Text="Selecione um dispositivo."
+                                                       TextWrapping="Wrap"
+                                                       FontSize="13" />
+                                            <HyperlinkButton Content="Ver toda a atividade"
+                                                             Padding="0"
+                                                             Click="ActivityLink_Click" />
+                                        </StackPanel>
+                                    </Border>
+                                </Grid>
+
+                                <!-- Audio: o switch e do modelo da linha (nunca escrito pela pagina). -->
+                                <Border x:Name="AudioSummaryCard"
+                                        Style="{StaticResource CardBorder}"
+                                        Visibility="{Binding HasMediaAction, Converter={StaticResource BoolToVisibility}, FallbackValue=Collapsed}">
+                                    <StackPanel Spacing="10">
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+                                            <StackPanel Spacing="4" VerticalAlignment="Center">
+                                                <TextBlock Text="ÁUDIO DE MÍDIA" Style="{StaticResource LabelText}" />
+                                                <TextBlock Text="{Binding HubStatusText}" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                            </StackPanel>
+                                            <ToggleSwitch Grid.Column="1"
+                                                          IsOn="{Binding MediaEnabled, Mode=OneWay}"
+                                                          IsEnabled="{Binding MediaToggleEnabled, Mode=OneWay}"
+                                                          Toggled="MediaToggleSwitch_Toggled"
+                                                          OnContent="" OffContent=""
+                                                          MinWidth="0"
+                                                          VerticalAlignment="Center"
+                                                          AutomationProperties.Name="{Binding MediaAutomationName}" />
+                                        </Grid>
+                                        <TextBlock Text="O telefone precisa escolher este computador como saída de mídia. O Windows toca na saída padrão."
+                                                   Style="{StaticResource CaptionText}"
+                                                   FontSize="13" />
+                                    </StackPanel>
+                                </Border>
+
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="RECURSOS OBSERVADOS" Style="{StaticResource LabelText}" />
+                                    <TextBlock x:Name="CapabilitiesText" Text="—" TextWrapping="Wrap" />
+                                </StackPanel>
                             </StackPanel>
                         </ScrollViewer>
 
+                        <!-- ============ Audio ============ -->
                         <ScrollViewer x:Name="AudioView"
                                       Visibility="Collapsed"
                                       VerticalScrollBarVisibility="Auto"
                                       HorizontalScrollBarVisibility="Disabled">
                             <StackPanel x:Name="AudioContent"
-                                Padding="24"
-                                Spacing="0">
-                        <Border Style="{StaticResource SectionDivider}">
-                            <StackPanel Spacing="12">
-                                <TextBlock Text="Áudio de mídia" Style="{StaticResource SectionHeading}" />
-                                <TextBlock Text="O Windows pode transformar o PC em um destino A2DP usando AudioPlaybackConnection. O telefone precisa enviar a mídia para o PC; o Windows reproduz no endpoint padrão."
-                                           TextWrapping="Wrap"
-                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                <TextBlock x:Name="A2dpTargetText"
-                                           Text="Alvo A2DP: aguardando seleção"
-                                           TextWrapping="Wrap"
-                                           Style="{StaticResource CaptionText}" />
-                                <Button x:Name="MediaAudioButton"
-                                        Content="Ativar áudio do smartphone"
-                                        Click="MediaAudioButton_Click"
-                                        IsEnabled="False"
-                                        HorizontalAlignment="Left"
-                                        Style="{StaticResource AccentButtonStyle}" />
-                                <CheckBox x:Name="AutoReconnectCheckBox"
-                                          Content="Reconectar áudio automaticamente neste dispositivo"
-                                          IsChecked="False"
-                                          Checked="AutoReconnectCheckBox_Changed"
-                                          Unchecked="AutoReconnectCheckBox_Changed" />
-                                <TextBlock x:Name="ReconnectPreferenceText"
-                                           Text="Reconexão automática desativada (padrão). A escolha fica gravada por dispositivo e nunca reconecta apenas pelo id salvo."
-                                           TextWrapping="Wrap"
-                                           Style="{StaticResource CaptionText}" />
-                                <ComboBox x:Name="OutputEndpointComboBox"
-                                          Header="Endpoint padrão observado"
-                                          DisplayMemberPath="Name"
-                                          SelectionChanged="OutputEndpointComboBox_SelectionChanged" />
-                                <TextBlock Text="A AudioPlaybackConnection pública não aceita endpoint arbitrário por conexão. Para ouvir no headset, deixe-o como dispositivo padrão de reprodução do Windows."
-                                           TextWrapping="Wrap"
-                                           Style="{StaticResource CaptionText}" />
-                                <TextBlock x:Name="DefaultRenderEndpointText"
-                                           Text="Endpoint padrão do Windows: ainda não observado."
-                                           TextWrapping="Wrap"
-                                           Style="{StaticResource CaptionText}" />
-                                <TextBlock Text="Isso é uma observação do que o Windows expõe: endpoint ativo ou padrão não indica atividade de sinal nem audibilidade. Este aplicativo não mede nível de áudio nem captura loopback."
-                                           TextWrapping="Wrap"
-                                           Style="{StaticResource CaptionText}" />
-                                <Expander Header="Checklist de solução de problemas do A2DP"
+                                        Padding="40,16,40,32"
+                                        Spacing="16"
+                                        MaxWidth="1440"
+                                        HorizontalAlignment="Center">
+
+                                <Border Style="{StaticResource CardBorder}" Padding="0">
+                                    <StackPanel>
+                                        <!-- Audio do telefone no PC -->
+                                        <Grid Padding="20,18" RowSpacing="10">
+                                            <StackPanel Spacing="4">
+                                                <TextBlock Text="Áudio do telefone no PC" FontWeight="SemiBold" />
+                                                <TextBlock x:Name="A2dpTargetText"
+                                                           Text="Alvo A2DP: aguardando seleção"
+                                                           TextWrapping="Wrap"
+                                                           Style="{StaticResource CaptionText}"
+                                                           FontSize="13" />
+                                                <Button x:Name="MediaAudioButton"
+                                                        Content="Ativar áudio do smartphone"
+                                                        Click="MediaAudioButton_Click"
+                                                        IsEnabled="False"
+                                                        HorizontalAlignment="Left"
+                                                        Margin="0,6,0,0"
+                                                        Style="{StaticResource AccentButtonStyle}" />
+                                            </StackPanel>
+                                        </Grid>
+                                        <Rectangle Height="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                                        <!-- Reconexao automatica -->
+                                        <StackPanel Padding="20,18" Spacing="4">
+                                            <CheckBox x:Name="AutoReconnectCheckBox"
+                                                      Content="Reconectar áudio automaticamente neste dispositivo"
+                                                      IsChecked="False"
+                                                      Checked="AutoReconnectCheckBox_Changed"
+                                                      Unchecked="AutoReconnectCheckBox_Changed" />
+                                            <TextBlock x:Name="ReconnectPreferenceText"
+                                                       Text="Desligado por padrão. Só reconecta depois que o app confirma o telefone como alvo."
+                                                       TextWrapping="Wrap"
+                                                       Style="{StaticResource CaptionText}"
+                                                       FontSize="13" />
+                                        </StackPanel>
+                                        <Rectangle Height="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                                        <!-- Saida do Windows -->
+                                        <StackPanel Padding="20,18" Spacing="8">
+                                            <TextBlock Text="Saída de áudio do Windows" FontWeight="SemiBold" />
+                                            <ComboBox x:Name="OutputEndpointComboBox"
+                                                      DisplayMemberPath="Name"
+                                                      HorizontalAlignment="Left"
+                                                      MaxWidth="420"
+                                                      SelectionChanged="OutputEndpointComboBox_SelectionChanged"
+                                                      AutomationProperties.Name="Saída de áudio do Windows" />
+                                            <TextBlock x:Name="DefaultRenderEndpointText"
+                                                       Text="Endpoint padrão do Windows: ainda não observado."
+                                                       TextWrapping="Wrap"
+                                                       Style="{StaticResource CaptionText}"
+                                                       FontSize="13" />
+                                            <TextBlock Text="O Windows toca na saída padrão. Para ouvir no fone, defina-o como padrão no Windows."
+                                                       TextWrapping="Wrap"
+                                                       Style="{StaticResource CaptionText}"
+                                                       FontSize="13" />
+                                        </StackPanel>
+                                        <Rectangle Height="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                                        <!-- Volume do telefone -->
+                                        <StackPanel Padding="20,18" Spacing="10">
+                                            <TextBlock Text="Volume do telefone" FontWeight="SemiBold" />
+                                            <InfoBar x:Name="RemoteVolumeInfoBar"
+                                                     IsOpen="True"
+                                                     Severity="Informational"
+                                                     Title="Volume remoto aguardando consulta"
+                                                     Message="Selecione um dispositivo para consultar a capacidade real."
+                                                     IsClosable="False" />
+                                            <TextBlock x:Name="RemoteVolumeStatusText"
+                                                       Text="Volume remoto: aguardando seleção"
+                                                       TextWrapping="Wrap"
+                                                       Style="{StaticResource CaptionText}" />
+                                            <Slider x:Name="RemoteVolumeSlider"
+                                                    Header="Nível solicitado"
+                                                    Minimum="0"
+                                                    Maximum="1"
+                                                    Value="0.5"
+                                                    StepFrequency="0.05"
+                                                    IsEnabled="False" />
+                                            <Button x:Name="RemoteVolumeButton"
+                                                    Content="Aplicar volume no smartphone"
+                                                    Click="RemoteVolumeButton_Click"
+                                                    IsEnabled="False"
+                                                    HorizontalAlignment="Left" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- Chamadas: neutro ate o usuario pedir a verificacao. -->
+                                <Border Style="{StaticResource CardBorder}">
+                                    <StackPanel Spacing="12">
+                                        <TextBlock Text="CHAMADAS PELO PC" Style="{StaticResource LabelText}" />
+                                        <InfoBar x:Name="HfpStatusInfoBar"
+                                                 IsOpen="True"
+                                                 Severity="Informational"
+                                                 Title="Chamadas pelo PC: não verificado"
+                                                 Message="Selecione um smartphone e use o botão para ver o resultado real neste PC."
+                                                 IsClosable="False" />
+                                        <TextBlock x:Name="HfpTransportText"
+                                                   Text="Transporte HFP: aguardando seleção"
+                                                   TextWrapping="Wrap"
+                                                   Style="{StaticResource CaptionText}" />
+                                        <Button x:Name="HfpEnableButton"
+                                                Content="Verificar chamadas"
+                                                Click="HfpEnableButton_Click"
+                                                IsEnabled="False"
+                                                HorizontalAlignment="Left" />
+                                        <TextBlock Text="O Windows restringe este recurso a apps com permissão especial e pode negar o acesso. O app registra a resposta e não simula áudio de chamadas."
+                                                   TextWrapping="Wrap"
+                                                   Style="{StaticResource CaptionText}" />
+                                    </StackPanel>
+                                </Border>
+
+                                <Expander Header="Sem som? Confira 4 passos"
                                           HorizontalAlignment="Stretch"
                                           HorizontalContentAlignment="Stretch">
-                                    <StackPanel Spacing="6">
-                                        <TextBlock Text="1. Confirme na lista que o telefone aparece conectado e emparelhado." TextWrapping="Wrap" Style="{StaticResource CaptionText}" />
-                                        <TextBlock Text="2. Confirme que a lista de endpoints de saída mostra o headset como padrão do Windows." TextWrapping="Wrap" Style="{StaticResource CaptionText}" />
-                                        <TextBlock Text="3. Ative o áudio de mídia na aba Áudio e aguarde o alvo A2DP ser confirmado." TextWrapping="Wrap" Style="{StaticResource CaptionText}" />
-                                        <TextBlock Text="4. No telefone, escolha este computador como saída de mídia; a conexão aberta não garante som por si só." TextWrapping="Wrap" Style="{StaticResource CaptionText}" />
-                                        <TextBlock Text="5. Se o Windows recusar a conexão, use Logs e Diagnósticos para ver o HRESULT real e o estado do sink." TextWrapping="Wrap" Style="{StaticResource CaptionText}" />
-                                        <TextBlock Text="6. Sem som audível, o aplicativo não consegue provar atividade de áudio: verifique volume, mudo e o endpoint padrão no Windows." TextWrapping="Wrap" Style="{StaticResource CaptionText}" />
+                                    <StackPanel Spacing="8">
+                                        <TextBlock Text="1. Confirme que o telefone aparece como conectado." TextWrapping="Wrap" Style="{StaticResource CaptionText}" FontSize="13" />
+                                        <TextBlock Text="2. Ative o áudio aqui e espere a confirmação do alvo." TextWrapping="Wrap" Style="{StaticResource CaptionText}" FontSize="13" />
+                                        <TextBlock Text="3. No telefone, escolha este computador como saída de mídia." TextWrapping="Wrap" Style="{StaticResource CaptionText}" FontSize="13" />
+                                        <TextBlock Text="4. Confira volume, mudo e a saída padrão no Windows." TextWrapping="Wrap" Style="{StaticResource CaptionText}" FontSize="13" />
+                                        <TextBlock Text="O app não mede nível de áudio nem captura loopback: uma conexão aberta não garante som. Se o Windows recusar, use Logs e Diagnóstico para ver o HRESULT."
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,4,0,0"
+                                                   Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                                   FontSize="12" />
                                     </StackPanel>
                                 </Expander>
-
-                            </StackPanel>
-                        </Border>
-                        <Border Style="{StaticResource SectionDivider}">
-                            <StackPanel Spacing="12">
-                                <TextBlock Text="Volume remoto do smartphone" Style="{StaticResource SectionHeading}" />
-                                <TextBlock Text="O aplicativo ajusta o volume do telefone somente quando o Windows expõe uma rota oficial de controle AVRCP para este dispositivo."
-                                           TextWrapping="Wrap"
-                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                <InfoBar x:Name="RemoteVolumeInfoBar"
-                                         IsOpen="True"
-                                         Severity="Informational"
-                                         Title="Volume remoto aguardando consulta"
-                                         Message="Selecione um dispositivo para consultar a capacidade real."
-                                         IsClosable="False" />
-                                <TextBlock x:Name="RemoteVolumeStatusText"
-                                           Text="Volume remoto: aguardando seleção"
-                                           TextWrapping="Wrap"
-                                           Style="{StaticResource CaptionText}" />
-                                <Slider x:Name="RemoteVolumeSlider"
-                                        Header="Nível solicitado"
-                                        Minimum="0"
-                                        Maximum="1"
-                                        Value="0.5"
-                                        StepFrequency="0.05"
-                                        IsEnabled="False" />
-                                <Button x:Name="RemoteVolumeButton"
-                                        Content="Aplicar volume no smartphone"
-                                        Click="RemoteVolumeButton_Click"
-                                        IsEnabled="False"
-                                        HorizontalAlignment="Left" />
-                            </StackPanel>
-                        </Border>
-                        <StackPanel Spacing="12">
-
-                                <TextBlock Text="Chamadas" Style="{StaticResource SectionHeading}" />
-                                <InfoBar x:Name="HfpStatusInfoBar"
-                                         IsOpen="True"
-                                         Severity="Warning"
-                                         Title="HFP aguardando teste"
-                                         Message="Selecione um smartphone e use o botão para solicitar o acesso real ao transporte telefônico."
-                                         IsClosable="False" />
-                                <TextBlock x:Name="HfpTransportText"
-                                           Text="Transporte HFP: aguardando seleção"
-                                           TextWrapping="Wrap"
-                                           Style="{StaticResource CaptionText}" />
-                                <Button x:Name="HfpEnableButton"
-                                        Content="Testar / habilitar chamadas"
-                                        Click="HfpEnableButton_Click"
-                                        IsEnabled="False"
-                                        HorizontalAlignment="Left" />
-                                <TextBlock Text="O Windows pode negar o acesso porque PhoneLineTransportManagement é uma capability restrita. O aplicativo registra a resposta e não simula áudio de chamadas."
-                                           TextWrapping="Wrap"
-                                           Style="{StaticResource CaptionText}" />
-                        </StackPanel>
                             </StackPanel>
                         </ScrollViewer>
 
+                        <!-- ============ Atividade ============ -->
+                        <Grid x:Name="ActivityView"
+                              Visibility="Collapsed"
+                              MaxWidth="1440"
+                              HorizontalAlignment="Center"
+                              RowDefinitions="Auto,*,Auto">
+                            <StackPanel x:Name="ActivityContent"
+                                        Padding="40,16,40,12"
+                                        Spacing="12">
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+                                    <StackPanel Spacing="4">
+                                        <TextBlock Text="ATIVIDADE" Style="{StaticResource LabelText}" />
+                                        <TextBlock x:Name="ActivitySummaryText"
+                                                   Text="Sessão iniciada agora."
+                                                   FontSize="15"
+                                                   FontWeight="SemiBold"
+                                                   TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <TextBlock x:Name="ActivityCountText"
+                                               Grid.Column="1"
+                                               Style="{StaticResource CaptionText}"
+                                               VerticalAlignment="Bottom" />
+                                </Grid>
+
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <ToggleButton x:Name="ActivityAllChip"
+                                                  Content="Tudo"
+                                                  Tag="All"
+                                                  Style="{StaticResource FilterChip}"
+                                                  Click="ActivityFilterChip_Click" />
+                                    <ToggleButton x:Name="ActivityConnectionsChip"
+                                                  Content="Conexões"
+                                                  Tag="Connections"
+                                                  Style="{StaticResource FilterChip}"
+                                                  Click="ActivityFilterChip_Click" />
+                                    <ToggleButton x:Name="ActivityAudioChip"
+                                                  Content="Áudio"
+                                                  Tag="Audio"
+                                                  Style="{StaticResource FilterChip}"
+                                                  Click="ActivityFilterChip_Click" />
+                                    <ToggleButton x:Name="ActivityBatteryChip"
+                                                  Content="Bateria"
+                                                  Tag="Battery"
+                                                  Style="{StaticResource FilterChip}"
+                                                  Click="ActivityFilterChip_Click" />
+                                    <ToggleButton x:Name="ActivityUsageChip"
+                                                  Content="Uso"
+                                                  Tag="Usage"
+                                                  Style="{StaticResource FilterChip}"
+                                                  Click="ActivityFilterChip_Click" />
+                                    <ToggleButton x:Name="ActivityAlertsChip"
+                                                  Content="Alertas"
+                                                  Tag="Alerts"
+                                                  Style="{StaticResource FilterChip}"
+                                                  Click="ActivityFilterChip_Click" />
+                                    <CheckBox x:Name="ActivityDeviceOnlyCheckBox"
+                                              Content="Somente este dispositivo"
+                                              Margin="8,0,0,0"
+                                              Checked="ActivityDeviceOnly_Changed"
+                                              Unchecked="ActivityDeviceOnly_Changed" />
+                                </StackPanel>
+
+                                <TextBlock Text="Eventos estruturados desta sessão e das sessões recentes. O arquivo JSONL continua sendo o registro completo; abra a pasta ou os logs completos abaixo."
+                                           Style="{StaticResource CaptionText}" />
+                            </StackPanel>
+
+                            <Grid Grid.Row="1">
+                                <ListView x:Name="ActivityList"
+                                          SelectionMode="None"
+                                          AutomationProperties.Name="Atividade recente do BTHaven">
+                                    <ListView.ItemContainerStyle>
+                                        <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                            <Setter Property="Padding" Value="0" />
+                                            <Setter Property="Margin" Value="0" />
+                                            <Setter Property="CornerRadius" Value="0" />
+                                        </Style>
+                                    </ListView.ItemContainerStyle>
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid Padding="40,8"
+                                                  ColumnDefinitions="62,16,*,Auto"
+                                                  ColumnSpacing="10"
+                                                  AutomationProperties.Name="{Binding Title}">
+                                                <TextBlock Text="{Binding TimeText}"
+                                                           FontFamily="Cascadia Mono"
+                                                           FontSize="12"
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                           VerticalAlignment="Top" />
+                                                <FontIcon Grid.Column="1"
+                                                          Glyph="{Binding LevelGlyph}"
+                                                          FontSize="12"
+                                                          Foreground="{Binding LevelBrush}"
+                                                          VerticalAlignment="Top"
+                                                          Margin="0,2,0,0" />
+                                                <StackPanel Grid.Column="2" Spacing="2">
+                                                    <TextBlock Text="{Binding Title}" TextWrapping="Wrap" />
+                                                    <TextBlock Text="{Binding Detail}"
+                                                               FontSize="11"
+                                                               Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                                               TextWrapping="Wrap" />
+                                                </StackPanel>
+                                                <TextBlock Grid.Column="3"
+                                                           Text="{Binding DeviceText}"
+                                                           FontSize="11"
+                                                           MaxWidth="180"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           VerticalAlignment="Top"
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                </ListView>
+                                <TextBlock x:Name="ActivityEmptyText"
+                                           Text="Nenhum evento carregado ainda."
+                                           Margin="40,24"
+                                           TextAlignment="Center"
+                                           TextWrapping="Wrap"
+                                           HorizontalAlignment="Center"
+                                           VerticalAlignment="Center"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </Grid>
+
+                            <Grid Grid.Row="2" Padding="40,10,40,16" ColumnDefinitions="Auto,Auto,Auto,*" ColumnSpacing="8">
+                                <Button x:Name="ActivityOpenFolderButton"
+                                        Style="{StaticResource SubtleButtonStyle}"
+                                        Click="ActivityOpenFolder_Click"
+                                        AutomationProperties.Name="Abrir a pasta de logs">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <FontIcon Glyph="&#xE8B7;" FontSize="14" />
+                                        <TextBlock Text="Abrir pasta" FontSize="12" />
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="ActivityOpenLogsButton"
+                                        Grid.Column="1"
+                                        Style="{StaticResource SubtleButtonStyle}"
+                                        Click="ActivityOpenLogs_Click"
+                                        AutomationProperties.Name="Abrir os logs completos">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <FontIcon Glyph="&#xE8A5;" FontSize="14" />
+                                        <TextBlock Text="Logs completos" FontSize="12" />
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="ActivityClearButton"
+                                        Grid.Column="2"
+                                        Style="{StaticResource SubtleButtonStyle}"
+                                        Click="ActivityClear_Click"
+                                        AutomationProperties.Name="Limpar a atividade desta sessão">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <FontIcon Glyph="&#xE74D;" FontSize="14" />
+                                        <TextBlock Text="Limpar" FontSize="12" />
+                                    </StackPanel>
+                                </Button>
+                            </Grid>
+                        </Grid>
+
+                        <!-- ============ Avancado ============ -->
                         <ScrollViewer x:Name="DiagnosticsView"
                                       Visibility="Collapsed"
                                       VerticalScrollBarVisibility="Auto"
                                       HorizontalScrollBarVisibility="Disabled">
                             <StackPanel x:Name="DiagnosticsContent"
-                                        Padding="24"
-                                        Spacing="16">
-                                <TextBlock Text="Inspeção detalhada" Style="{StaticResource SectionHeading}" />
+                                        Padding="40,16,40,32"
+                                        Spacing="16"
+                                        MaxWidth="1440"
+                                        HorizontalAlignment="Center">
+
+                                <Border Style="{StaticResource CardBorder}">
+                                    <StackPanel Spacing="12">
+                                        <TextBlock Text="IDENTIFICAÇÃO" Style="{StaticResource LabelText}" />
+                                        <Grid ColumnDefinitions="180,*" RowDefinitions="Auto,Auto,Auto" Style="{StaticResource DetailRows}">
+                                            <TextBlock Text="Endpoint preferido" Style="{StaticResource CaptionText}" />
+                                            <TextBlock x:Name="ConnectionTransportText" Grid.Column="1" Text="—" TextWrapping="Wrap" />
+                                            <TextBlock Grid.Row="1" Text="Endereço" Style="{StaticResource CaptionText}" />
+                                            <TextBlock x:Name="AddressText" Grid.Row="1" Grid.Column="1" Text="—" TextWrapping="Wrap" FontFamily="Cascadia Mono" FontSize="12.5" />
+                                            <TextBlock Grid.Row="2" Text="ContainerId" Style="{StaticResource CaptionText}" />
+                                            <TextBlock x:Name="ContainerIdText" Grid.Row="2" Grid.Column="1" Text="—" TextWrapping="Wrap" FontFamily="Cascadia Mono" FontSize="12.5" />
+                                        </Grid>
+                                    </StackPanel>
+                                </Border>
+
+                                <Border Style="{StaticResource CardBorder}">
+                                    <StackPanel Spacing="12">
+                                        <TextBlock Text="BATERIA · FONTES CONSULTADAS" Style="{StaticResource LabelText}" />
+                                        <Grid ColumnDefinitions="180,*" RowDefinitions="Auto,Auto,Auto,Auto" Style="{StaticResource DetailRows}">
+                                            <TextBlock Text="Consulta" Style="{StaticResource CaptionText}" />
+                                            <TextBlock x:Name="BatteryTelemetryStatusText" Grid.Column="1" Text="—" TextWrapping="Wrap" />
+                                            <TextBlock Grid.Row="1" Text="Fonte" Style="{StaticResource CaptionText}" />
+                                            <TextBlock x:Name="BatterySourceText" Grid.Row="1" Grid.Column="1" Text="—" TextWrapping="Wrap" />
+                                            <TextBlock Grid.Row="2" Text="Confiança" Style="{StaticResource CaptionText}" />
+                                            <TextBlock x:Name="BatteryConfidenceText" Grid.Row="2" Grid.Column="1" Text="—" TextWrapping="Wrap" />
+                                            <TextBlock Grid.Row="3" Text="Observação" Style="{StaticResource CaptionText}" />
+                                            <TextBlock x:Name="BatteryObservedText" Grid.Row="3" Grid.Column="1" Text="—" TextWrapping="Wrap" />
+                                        </Grid>
+                                    </StackPanel>
+                                </Border>
+
+                                <TextBlock Text="Inspeção detalhada" Style="{StaticResource SectionHeading}" Margin="0,8,0,0" />
                                 <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
                                     <Button x:Name="InspectButton"
                                             Content="Inspecionar tudo"

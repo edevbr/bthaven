@@ -4,6 +4,7 @@ using BTHaven.Core.Settings;
 using BTHaven.Windows.Diagnostics;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Windows.ApplicationModel;
 
 namespace BTHaven_App;
 
@@ -158,6 +159,25 @@ public sealed partial class MainPage
 
     private async Task ShowSettingsCoreAsync()
     {
+        var allowIncomingBefore = AppSettings.ReadAllowIncomingConnections();
+        var incomingToggle = new ToggleSwitch
+        {
+            Header = "Aceitar áudio iniciado pelo celular",
+            OnContent = "Ativado (padrão)",
+            OffContent = "Desativado (o celular não fica conectado)",
+            IsOn = allowIncomingBefore,
+        };
+        // O estado vem do Windows a cada abertura: o usuario pode mudar o inicio pelas configuracoes
+        // do sistema, e so Enabled/Disabled podem ser alterados pelo aplicativo.
+        var startupState = await AppStartup.GetStateAsync();
+        var startupToggle = new ToggleSwitch
+        {
+            Header = "Iniciar com o Windows (na bandeja)",
+            OnContent = "Ativado (padrão)",
+            OffContent = "Desativado",
+            IsOn = IsStartupOn(startupState),
+            IsEnabled = CanChangeStartup(startupState),
+        };
         var closeBehaviorBox = new ComboBox
         {
             Header = "Ao fechar a janela",
@@ -178,8 +198,8 @@ public sealed partial class MainPage
         var batteryHistoryToggle = new ToggleSwitch
         {
             Header = "Histórico e alertas de bateria",
-            OnContent = "Ativado",
-            OffContent = "Desativado (padrão)",
+            OnContent = "Ativado (padrão)",
+            OffContent = "Desativado (o celular não fica conectado)",
             IsOn = batteryHistoryEnabled,
         };
 
@@ -194,6 +214,20 @@ public sealed partial class MainPage
                     Spacing = 14,
                     Children =
                     {
+                        incomingToggle,
+                        new TextBlock
+                        {
+                            Text = "Com o BTHaven aberto ou só na bandeja, um celular emparelhado pode se conectar pelo próprio menu Bluetooth. O Windows só recebe áudio Bluetooth enquanto um aplicativo mantém o receptor A2DP ativo; ao sair do BTHaven, o celular não consegue se conectar.",
+                            TextWrapping = TextWrapping.Wrap,
+                            Style = (Style)Resources["CaptionText"],
+                        },
+                        startupToggle,
+                        new TextBlock
+                        {
+                            Text = DescribeStartupOption(startupState),
+                            TextWrapping = TextWrapping.Wrap,
+                            Style = (Style)Resources["CaptionText"],
+                        },
                         closeBehaviorBox,
                         retentionBox,
                         batteryHistoryToggle,
@@ -239,17 +273,64 @@ public sealed partial class MainPage
 
         SetBatteryHistoryEnabled(batteryHistoryToggle.IsOn);
 
-        StatusInfoBar.Severity = retentionSaved ? InfoBarSeverity.Success : InfoBarSeverity.Warning;
-        StatusInfoBar.Message = retentionSaved
-            ? $"Configurações salvas. Retenção de logs: {logger.RetentionFileLimit} arquivos."
-            : "Configurações salvas, mas a retenção de logs não pôde ser gravada no diretório compartilhado.";
+        var allowIncoming = incomingToggle.IsOn;
+        AppSettings.WriteAllowIncomingConnections(allowIncoming);
+        if (allowIncoming != allowIncomingBefore)
+        {
+            _ = RunOperationAsync(RefreshListeningAsync);
+        }
+
+        var startupRequested = startupToggle.IsEnabled && startupToggle.IsOn != IsStartupOn(startupState);
+        var startupResult = startupRequested ? await AppStartup.SetEnabledAsync(startupToggle.IsOn) : startupState;
+        // RequestEnableAsync devolve o estado final: o Windows pode recusar sem lancar excecao.
+        var startupApplied = !startupRequested
+            || (startupResult is not null && IsStartupOn(startupResult) == startupToggle.IsOn);
+
+        var retentionText = retentionSaved
+            ? $"Retenção de logs: {logger.RetentionFileLimit} arquivos."
+            : "A retenção de logs não pôde ser gravada no diretório compartilhado.";
+        var incomingText = allowIncoming
+            ? "Áudio iniciado pelo celular: aceito."
+            : "Áudio iniciado pelo celular: desativado.";
+        var startupText = startupApplied
+            ? DescribeStartupResult(startupResult)
+            : $"O Windows não aplicou a mudança no início com o Windows. {DescribeStartupResult(startupResult)}";
+        StatusInfoBar.Severity = retentionSaved && startupApplied ? InfoBarSeverity.Success : InfoBarSeverity.Warning;
+        StatusInfoBar.Message = $"Configurações salvas. {retentionText} {incomingText} {startupText}";
         logger.Info("App.Settings.Saved", new Dictionary<string, object?>
         {
             ["closeBehavior"] = closeBehavior.ToString(),
             ["retentionFileLimit"] = retentionSaved ? logger.RetentionFileLimit : null,
             ["batteryHistoryEnabled"] = batteryHistoryEnabled,
+            ["allowIncomingConnections"] = allowIncoming,
+            ["startupChangeRequested"] = startupRequested,
+            ["startupTaskState"] = startupResult?.ToString(),
         });
     }
+
+    private static bool IsStartupOn(StartupTaskState? state) =>
+        state is StartupTaskState.Enabled or StartupTaskState.EnabledByPolicy;
+
+    // So esses dois estados aceitam mudanca pelo aplicativo; os demais pertencem ao usuario (nas
+    // configuracoes do sistema), a politica da organizacao ou a falta de identidade de pacote.
+    private static bool CanChangeStartup(StartupTaskState? state) =>
+        state is StartupTaskState.Enabled or StartupTaskState.Disabled;
+
+    private static string DescribeStartupOption(StartupTaskState? state) => state switch
+    {
+        StartupTaskState.DisabledByUser =>
+            "O início com o Windows foi desligado nas configurações do sistema e só pode ser religado lá. Ative em Configurações > Aplicativos > Inicialização.",
+        StartupTaskState.DisabledByPolicy => "O início com o Windows foi bloqueado por uma política da organização.",
+        StartupTaskState.EnabledByPolicy => "O início com o Windows é definido por uma política da organização.",
+        null => "O início com o Windows não está disponível nesta execução: ele exige o BTHaven instalado como pacote.",
+        _ => "Ao entrar no Windows, o BTHaven inicia só na bandeja, sem abrir a janela.",
+    };
+
+    private static string DescribeStartupResult(StartupTaskState? state) => state is null
+        ? "Início com o Windows: indisponível."
+        : IsStartupOn(state)
+            ? "Início com o Windows: ativado."
+            : "Início com o Windows: desativado.";
 
     private void SettingsButton_Click(object sender, RoutedEventArgs e) => _ = ShowSettingsAsync();
 

@@ -48,6 +48,46 @@ public sealed class TraceDiagnosticLoggerTests
 
     [Fact]
     [Trait("Category", "Integration")]
+    public void Publishes_each_entry_live_and_reads_it_back_as_structured_data()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "bthaven-logger-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var logger = new TraceDiagnosticLogger(directory);
+            DiagnosticLogEntry? published = null;
+            logger.EntryPublished += (_, entry) => published = entry;
+
+            logger.Info("Test.Live", new Dictionary<string, object?>
+            {
+                ["deviceId"] = "device-1",
+                ["name"] = "Phone",
+                ["connected"] = true,
+                ["attempt"] = 2,
+            });
+
+            Assert.NotNull(published);
+            Assert.Equal("Test.Live", published!.Event);
+            Assert.Equal("info", published.Level);
+            Assert.Equal(logger.SessionId, published.SessionId);
+            Assert.Equal("device-1", published.Field("deviceId"));
+            Assert.Equal("true", published.Field("connected"));
+            Assert.Equal("2", published.Field("attempt"));
+
+            var entries = logger.ReadRecentEntries(50);
+            var read = Assert.Single(entries, entry => entry.Event == "Test.Live");
+            Assert.Equal(published.SessionId, read.SessionId);
+            Assert.Equal(published.Sequence, read.Sequence);
+            Assert.Equal("Phone", read.Field("name"));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
     public void Redacted_exception_logs_hide_device_identity_but_keep_type_and_hresult()
     {
         var directory = Path.Combine(Path.GetTempPath(), "bthaven-logger-tests", Guid.NewGuid().ToString("N"));

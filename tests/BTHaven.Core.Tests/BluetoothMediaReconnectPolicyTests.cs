@@ -37,9 +37,19 @@ public sealed class BluetoothMediaReconnectPolicyTests
             Device(category: BluetoothDeviceCategory.Unknown, capabilities: BluetoothCapabilities.None)));
     }
 
+    [Fact]
+    public void A_present_device_the_system_has_not_connected_is_not_eligible()
+    {
+        var device = Device(isConnected: false);
+
+        Assert.False(BluetoothMediaEligibility.SupportsMediaToggle(device));
+        Assert.False(BluetoothMediaReconnectPolicy.ShouldArm(requested: true, device, "target"));
+    }
+
     private static BluetoothDeviceModel Device(
         bool isPaired = true,
         bool isPresent = true,
+        bool isConnected = true,
         BluetoothDeviceCategory category = BluetoothDeviceCategory.Headphones,
         BluetoothCapabilities capabilities = BluetoothCapabilities.MediaAudio) =>
         new()
@@ -51,5 +61,6 @@ public sealed class BluetoothMediaReconnectPolicyTests
             Capabilities = capabilities,
             IsPaired = isPaired,
             IsPresent = isPresent,
+            IsConnected = isConnected,
         };
 }

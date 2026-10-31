@@ -119,4 +119,14 @@ public sealed class AppSettingsPolicyTests
         Assert.Equal("False", AppSettingsPolicy.FormatBatteryHistoryEnabled(false));
         Assert.Equal("True", AppSettingsPolicy.FormatBatteryHistoryEnabled(true));
     }
+
+    [Fact]
+    public void Incoming_connections_are_on_by_default()
+    {
+        Assert.True(AppSettingsPolicy.DefaultAllowIncomingConnections);
+        Assert.True(AppSettingsPolicy.ParseAllowIncomingConnections(null));
+        Assert.True(AppSettingsPolicy.ParseAllowIncomingConnections("garbage"));
+        Assert.True(AppSettingsPolicy.ParseAllowIncomingConnections("True"));
+        Assert.False(AppSettingsPolicy.ParseAllowIncomingConnections("False"));
+    }
 }

@@ -13,14 +13,30 @@ namespace BTHaven.IntegrationTests;
 public sealed class DeviceRowViewModelTests
 {
     [Fact]
-    public void Media_toggle_is_enabled_only_for_a_paired_present_media_device()
+    public void Media_toggle_is_enabled_only_for_a_media_device_windows_connected()
     {
         Assert.True(DeviceRowViewModel.SupportsMediaToggle(Device()));
         Assert.True(new DeviceRowViewModel(Device()).MediaToggleEnabled);
 
         Assert.False(new DeviceRowViewModel(Device(isPaired: false)).MediaToggleEnabled);
         Assert.False(new DeviceRowViewModel(Device(isPresent: false)).MediaToggleEnabled);
+        Assert.False(new DeviceRowViewModel(Device(isConnected: false)).MediaToggleEnabled);
         Assert.False(new DeviceRowViewModel(Device(category: BluetoothDeviceCategory.Unknown, capabilities: BluetoothCapabilities.None)).MediaToggleEnabled);
+    }
+
+    [Fact]
+    public void Active_audio_on_a_disconnected_device_can_only_be_turned_off()
+    {
+        var row = new DeviceRowViewModel(Device(isConnected: false), mediaEnabled: true);
+        Assert.True(row.MediaToggleEnabled);
+
+        Assert.True(row.TryBeginMediaToggle(requested: false));
+        row.CompleteMediaToggle(mediaEnabled: false);
+
+        // Off on a link Windows does not have: nothing may offer to turn it back on.
+        Assert.False(row.MediaToggleEnabled);
+        Assert.False(row.TryBeginMediaToggle(requested: true));
+        Assert.False(row.ShowConnectButton);
     }
 
     [Fact]
@@ -178,10 +194,38 @@ public sealed class DeviceRowViewModelTests
         Assert.Equal(string.Empty, row.PreferenceGlyph);
     }
 
+    // Estes testes fixam o contrato do switch de midia. As propriedades derivadas para o flyout
+    // (texto de estado, visibilidade do switch/botao e bateria compacta) tem testes proprios em
+    // DeviceRowHubStateTests e nao entram na sequencia comparada aqui.
+    private static readonly HashSet<string> HubDerivedProperties =
+    [
+        nameof(DeviceRowViewModel.HubStatusText),
+        nameof(DeviceRowViewModel.ShowMediaSwitch),
+        nameof(DeviceRowViewModel.ShowConnectButton),
+        nameof(DeviceRowViewModel.BatteryValueText),
+        nameof(DeviceRowViewModel.BatteryNote),
+        nameof(DeviceRowViewModel.BatteryFraction),
+        nameof(DeviceRowViewModel.BatteryHasPercentage),
+        nameof(DeviceRowViewModel.BatteryIsCharging),
+        nameof(DeviceRowViewModel.BatteryIsStale),
+        nameof(DeviceRowViewModel.BatteryLevel),
+        // Acao principal do cabecalho de detalhe: derivada do mesmo estado do switch.
+        nameof(DeviceRowViewModel.PrimaryActionLabel),
+        nameof(DeviceRowViewModel.HasMediaAction),
+        nameof(DeviceRowViewModel.ShowAccentAction),
+        nameof(DeviceRowViewModel.ShowQuietAction),
+    ];
+
     private static List<string> Record(DeviceRowViewModel row)
     {
         var changes = new List<string>();
-        row.PropertyChanged += (_, args) => changes.Add(args.PropertyName!);
+        row.PropertyChanged += (_, args) =>
+        {
+            if (!HubDerivedProperties.Contains(args.PropertyName!))
+            {
+                changes.Add(args.PropertyName!);
+            }
+        };
         return changes;
     }
 
@@ -189,7 +233,8 @@ public sealed class DeviceRowViewModelTests
         bool isPaired = true,
         bool isPresent = true,
         BluetoothDeviceCategory category = BluetoothDeviceCategory.Headphones,
-        BluetoothCapabilities capabilities = BluetoothCapabilities.MediaAudio) =>
+        BluetoothCapabilities capabilities = BluetoothCapabilities.MediaAudio,
+        bool isConnected = true) =>
         new()
         {
             Id = "container:logical-1",
@@ -199,5 +244,6 @@ public sealed class DeviceRowViewModelTests
             Capabilities = capabilities,
             IsPaired = isPaired,
             IsPresent = isPresent,
+            IsConnected = isConnected,
         };
 }

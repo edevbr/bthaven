@@ -80,6 +80,15 @@ public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
 
     public string LogDirectory => logDirectory;
 
+    public string SessionId => sessionId;
+
+    /// <summary>
+    /// Every event this logger writes, including the ones that could only reach
+    /// <see cref="System.Diagnostics.Trace"/> because the file gate was unavailable. The handler
+    /// runs on the writing thread and must be cheap; failures inside it never fail the log write.
+    /// </summary>
+    public event EventHandler<DiagnosticLogEntry>? EntryPublished;
+
     /// <summary>
     /// Tempo maximo que uma escrita espera pelo gate de outra instancia; passado isso ela vai
     /// apenas para o Trace. Ajustavel para um teste exercitar o caminho sem esperar os 5 s.
@@ -281,6 +290,29 @@ public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
         return newestFirst;
     }
 
+    /// <summary>
+    /// Reads the newest events as structured entries for the activity surface. Lines that are not
+    /// objects with an event name (foreign files, truncated writes) are skipped.
+    /// </summary>
+    public IReadOnlyList<DiagnosticLogEntry> ReadRecentEntries(int maxEntries = 500)
+    {
+        if (maxEntries <= 0)
+        {
+            return [];
+        }
+
+        var entries = new List<DiagnosticLogEntry>(Math.Min(maxEntries, 512));
+        foreach (var line in ReadRecent(maxEntries))
+        {
+            if (DiagnosticLogEntry.TryParse(line) is { } entry)
+            {
+                entries.Add(entry);
+            }
+        }
+
+        return entries;
+    }
+
     // Le um arquivo em ordem cronologica e acrescenta ao destino apenas as suas linhas mais
     // novas, em ordem invertida. Como as geracoes sao percorridas da mais nova para a mais
     // antiga, toda linha descartada aqui e mais antiga que a pior linha ja coletada.
@@ -432,11 +464,13 @@ public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
     {
         var safeEventName = string.IsNullOrWhiteSpace(eventName) ? "UnnamedEvent" : eventName;
         var normalizedFields = NormalizeFields(fields);
+        var now = DateTimeOffset.UtcNow;
+        var entrySequence = Interlocked.Increment(ref sequence);
         var payload = new Dictionary<string, object?>
         {
             ["schemaVersion"] = SchemaVersion,
-            ["timestampUtc"] = DateTimeOffset.UtcNow.ToString("O"),
-            ["sequence"] = Interlocked.Increment(ref sequence),
+            ["timestampUtc"] = now.ToString("O"),
+            ["sequence"] = entrySequence,
             ["sessionId"] = sessionId,
             ["processId"] = Environment.ProcessId,
             ["threadId"] = Environment.CurrentManagedThreadId,
@@ -455,8 +489,8 @@ public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
             line = JsonSerializer.Serialize(new
             {
                 schemaVersion = SchemaVersion,
-                timestampUtc = DateTimeOffset.UtcNow.ToString("O"),
-                sequence = Interlocked.Increment(ref sequence),
+                timestampUtc = now.ToString("O"),
+                sequence = entrySequence,
                 sessionId,
                 processId = Environment.ProcessId,
                 threadId = Environment.CurrentManagedThreadId,
@@ -471,6 +505,36 @@ public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
             }, JsonOptions);
         }
 
+        // A visualizacao em tempo real recebe o mesmo evento que vai para o arquivo, inclusive
+        // quando o gate do arquivo nao pode ser adquirido. A conversao dos campos e feita uma vez
+        // e nunca pode derrubar a escrita.
+        DiagnosticLogEntry entry;
+        try
+        {
+            entry = new DiagnosticLogEntry
+            {
+                TimestampUtc = now,
+                Level = level,
+                Event = safeEventName,
+                SessionId = sessionId,
+                Sequence = entrySequence,
+                Data = DiagnosticLogEntry.ToDisplayData(normalizedFields),
+            };
+        }
+        catch (Exception exception)
+        {
+            System.Diagnostics.Trace.WriteLine($"BTHaven diagnostic logger entry conversion failed: {exception}");
+            entry = new DiagnosticLogEntry
+            {
+                TimestampUtc = now,
+                Level = level,
+                Event = safeEventName,
+                SessionId = sessionId,
+                Sequence = entrySequence,
+                Data = new Dictionary<string, string?>(),
+            };
+        }
+
         try
         {
             // O diretorio e compartilhado entre instancias do app (o WinUI abre varias por
@@ -483,6 +547,7 @@ public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
             if (gate is null)
             {
                 System.Diagnostics.Trace.WriteLine(line);
+                PublishEntry(entry);
                 return;
             }
 
@@ -517,7 +582,22 @@ public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
         }
 
         System.Diagnostics.Trace.WriteLine(line);
+        PublishEntry(entry);
     }
+
+    private void PublishEntry(DiagnosticLogEntry entry)
+    {
+        try
+        {
+            EntryPublished?.Invoke(this, entry);
+        }
+        catch (Exception exception)
+        {
+            // Um observador da visualizacao nunca pode falhar a operacao registrada.
+            System.Diagnostics.Trace.WriteLine($"BTHaven diagnostic logger observer failed: {exception}");
+        }
+    }
+
 
     // O nome deriva do diretorio: instancias do mesmo app calculam o mesmo nome, e diretorios
     // diferentes (loggers de teste, por exemplo) nao se bloqueiam. Sem prefixo de namespace, o

@@ -173,9 +173,12 @@ Known limitations:
 - No AEC, noise suppression or AGC yet; the MVP prioritizes headsets over speakerphone.
 - No vendor-specific battery hacks, no Phone Link reverse engineering, no HCI injection, no unsigned or virtual
   audio driver.
-- No peak meter and no loopback capture: the probe needed to prove that path is unavailable in this
-  environment, so the app reports endpoint/default status only and states that it does not indicate signal
-  activity or audibility (see [`docs/limitations.md`](docs/limitations.md)).
+- No per-session peak meter and no loopback capture: the Windows capability/hardware probe needed to prove that
+  path is unavailable in this environment, so the UI reports endpoint/default status only and states explicitly
+  that it does not indicate signal activity or audibility. After each A2DP open an `AudioSignalProbe` logs the
+  peak of the default render endpoint (`A2DP.Audio.FirstSignal` / `NoSignal`); it measures the whole endpoint
+  mix, so another app's audio also counts, and it is a log entry only
+  (see [`docs/limitations.md`](docs/limitations.md)).
 - Probe results are machine- and device-dependent: a probe can prove an API path on one machine, not universal
   compatibility.
 

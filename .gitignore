@@ -9,6 +9,7 @@
 
 # Build and probe output
 artifacts/
+dist/
 *.nupkg
 TestResults/
 

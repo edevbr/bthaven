@@ -26,6 +26,15 @@ internal static class BluetoothDeviceTextFormatter
         _ => "Transporte não identificado",
     };
 
+    // Forma curta para linhas compactas, onde o prefixo "Bluetooth" so repete o contexto.
+    public static string FormatTransportShort(BluetoothTransport transport) => transport switch
+    {
+        BluetoothTransport.Classic => "Classic",
+        BluetoothTransport.LowEnergy => "LE",
+        BluetoothTransport.DualMode => "Classic + LE",
+        _ => "transporte desconhecido",
+    };
+
     public static string FormatCapabilities(BluetoothCapabilities capabilities)
     {
         var values = new List<string>();

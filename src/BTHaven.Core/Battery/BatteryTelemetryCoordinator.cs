@@ -73,9 +73,9 @@ public sealed class BatteryTelemetryCoordinator
         cancellationToken.ThrowIfCancellationRequested();
 
         var orderedDevices = devices
-            .Where(device => device.IsPresent)
+            // Querying a disconnected device (GATT Uncached) makes Windows open an LE connection to it.
+            .Where(device => device.IsPresent && device.IsConnected)
             .OrderByDescending(device => SameId(device.Id, priorityDeviceId))
-            .ThenByDescending(device => device.IsConnected)
             .ThenBy(device => device.Name, StringComparer.OrdinalIgnoreCase)
             .ThenBy(device => device.Id, StringComparer.OrdinalIgnoreCase)
             .ToArray();

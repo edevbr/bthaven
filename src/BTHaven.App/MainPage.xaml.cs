@@ -30,6 +30,7 @@ public sealed partial class MainPage : Page
     private readonly TraceDiagnosticLogger logger;
     private readonly Dictionary<string, BluetoothDeviceModel> devices = new(StringComparer.OrdinalIgnoreCase);
     private readonly CancellationTokenSource lifetime = new();
+    private CancellationTokenSource? signalProbe;
     private readonly SemaphoreSlim refreshGate = new(1, 1);
     private readonly OperationLifetime operations = new();
     private readonly MediaConnectionCoordinator media;
@@ -49,12 +50,17 @@ public sealed partial class MainPage : Page
     private bool ready;
     private bool isCompactLayout;
     private bool disposed;
+    // Single-flight da escuta A2DP: um pedido durante uma rodada so marca mais uma, sem empilhar.
+    private bool listeningRefreshRunning;
+    private bool listeningRefreshPending;
+    private static readonly IReadOnlyDictionary<string, string> NoListeningDevices = new Dictionary<string, string>();
 
     public ObservableCollection<DeviceRowViewModel> Rows { get; } = [];
 
     public MainPage()
     {
         InitializeComponent();
+        InitializeStatusBar();
         DetailSelectorBar.SelectedItem = SummarySelectorItem;
         preferredDeviceId = AppSettings.ReadPreferredDeviceId();
 
@@ -70,7 +76,7 @@ public sealed partial class MainPage : Page
         a2dpService = new A2dpSinkService(logger);
         a2dpService.StateChanged += A2dpService_StateChanged;
         autoReconnectService = new A2dpAutoReconnectService(a2dpService, logger);
-        media = new MediaConnectionCoordinator(a2dpService, autoReconnectService);
+        media = new MediaConnectionCoordinator(a2dpService, autoReconnectService, devices);
         hfpService = new HfpPhoneTransportService(logger);
         remoteVolumeService = new WindowsRemoteVolumeService(logger);
         deviceInspector = new BluetoothDeviceInspector(
@@ -82,11 +88,12 @@ public sealed partial class MainPage : Page
         diagnosticsExporter = new DiagnosticsExporter(deviceManager, endpointManager, logger, deviceInspector);
         logger.Info("App.MainPage.Created", new Dictionary<string, object?>
         {
-            ["defaultFilter"] = BluetoothDeviceFilter.Connected.ToString(),
+            ["defaultFilter"] = BluetoothDeviceFilter.All.ToString(),
         });
 
         DeviceList.ItemsSource = Rows;
-        FilterComboBox.SelectedIndex = 1;
+        InitializeActivitySurface();
+        UpdateFilterVisuals();
         ready = true;
         Loaded += MainPage_Loaded;
         Unloaded += MainPage_Unloaded;
@@ -94,6 +101,10 @@ public sealed partial class MainPage : Page
 
     private void MainPage_Loaded(object sender, RoutedEventArgs e) =>
         _ = RunOperationAsync(LoadAsync);
+
+    // Inicio oculto (StartupTask): a janela nunca e ativada, entao Loaded pode nunca disparar e a
+    // carga roda daqui. LoadAsync ja ignora a segunda chamada quando a janela for exibida.
+    internal void EnsureStarted() => _ = RunOperationAsync(LoadAsync);
 
     private async Task LoadAsync()
     {
@@ -108,6 +119,7 @@ public sealed partial class MainPage : Page
 
         loaded = true;
         await RefreshAsync();
+        _ = RunOperationAsync(LoadActivityHistoryAsync);
         _ = RunOperationAsync(() => ConsumeDeviceChangesAsync(lifetime.Token));
         logger.Info("App.DeviceWatch.Started");
     }
@@ -131,6 +143,8 @@ public sealed partial class MainPage : Page
             selectionEpoch++;
             a2dpService.StateChanged -= A2dpService_StateChanged;
             batteryTelemetry.Changed -= BatteryTelemetry_Changed;
+            logger.EntryPublished -= OnLogEntryPublished;
+            statusDismissTimer?.Stop();
             // Dialogs otherwise keep tracked operations alive until user input.
             try { activeDialog?.Hide(); }
             finally { lifetime.Cancel(); }
@@ -145,6 +159,7 @@ public sealed partial class MainPage : Page
             lifetime.Dispose();
             refreshGate.Dispose();
             media.Dispose();
+            LogSessionSummary();
             logger.Info("App.MainPage.Disposed");
             return ValueTask.CompletedTask;
         });
@@ -184,6 +199,7 @@ public sealed partial class MainPage : Page
                 devices[device.Id] = device;
             }
             media.Prune(devices);
+            media.ReportArmedConnection();
             var selectedCapabilityChanged = previousSelectedDevice is not null
                 && devices.TryGetValue(previousSelectedDevice.Id, out var refreshedSelectedDevice)
                 && !DeviceCapabilityProvenance.IsSame(previousSelectedDevice, refreshedSelectedDevice);
@@ -251,6 +267,7 @@ public sealed partial class MainPage : Page
             batteryAlerts.Prune(devices.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase));
             PruneTimelineReadings(devices.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase));
             RefreshTimelineSurface();
+            RefreshActivitySnapshot();
             RefreshBatteryHistorySurface();
 
             var connectedCount = currentDevices.Count(device => device.IsConnected);
@@ -287,6 +304,12 @@ public sealed partial class MainPage : Page
         {
             RefreshButton.IsEnabled = !disposed;
             refreshGate.Release();
+        }
+
+        // Os alvos A2DP acompanham o inventario relido: a escuta e reaplicada a cada refresh.
+        if (!disposed)
+        {
+            _ = RunOperationAsync(RefreshListeningAsync);
         }
     }
 
@@ -373,6 +396,8 @@ public sealed partial class MainPage : Page
         var connectionChanged = false;
         var refreshChangedDeviceTelemetry = false;
         var replaceInFlightTelemetry = false;
+        // Adicao, remocao ou mudanca de emparelhamento alteram os alvos A2DP escutados.
+        var listeningChanged = change.Kind != BluetoothDeviceChangeKind.Updated;
         if (change.Kind == BluetoothDeviceChangeKind.Removed)
         {
             var selectedTargetMapsRemovedDevice = selectedA2dpDeviceId is not null
@@ -399,6 +424,7 @@ public sealed partial class MainPage : Page
         {
             devices.TryGetValue(change.DeviceId, out var previousDevice);
             devices[change.DeviceId] = change.Device;
+            media.ReportArmedConnection();
             var connectionProvenanceChanged = previousDevice is not null
                 && !DeviceCapabilityProvenance.IsSameConnection(previousDevice, change.Device);
             var capabilityProvenanceChanged = previousDevice is not null
@@ -409,6 +435,7 @@ public sealed partial class MainPage : Page
                 || previousDevice.IsConnected != change.Device.IsConnected
                 || previousDevice.IsPresent != change.Device.IsPresent
                 || previousDevice.IsPaired != change.Device.IsPaired;
+            listeningChanged |= previousDevice is null || previousDevice.IsPaired != change.Device.IsPaired;
             selectedDeviceUpdated = SameId(selectedDeviceId, change.DeviceId);
             selectedCapabilityChanged = selectedDeviceUpdated && capabilityProvenanceChanged;
             if (connectionProvenanceChanged)
@@ -475,11 +502,16 @@ public sealed partial class MainPage : Page
         {
             RefreshBatteryTelemetryForDevice(change.Device, replaceInFlightTelemetry);
         }
+        if (listeningChanged)
+        {
+            _ = RunOperationAsync(RefreshListeningAsync);
+        }
     }
 
     private void A2dpService_StateChanged(MediaAudioSinkState state)
     {
         var targetId = a2dpService.DeviceId;
+        TrackFirstSignal(state, targetId);
         if (!DispatcherQueue.TryEnqueue(() =>
             {
                 if (!disposed && media.ApplyState(state, targetId, devices))
@@ -492,6 +524,104 @@ public sealed partial class MainPage : Page
             logger.Warning("App.A2DP.StateChange.NotApplied");
         }
     }
+
+    // Mede o silencio entre Opened e o primeiro som (so log); qualquer outro estado cancela a medicao.
+    private void TrackFirstSignal(MediaAudioSinkState state, string? targetId)
+    {
+        var next = state == MediaAudioSinkState.Opened && !disposed ? new CancellationTokenSource() : null;
+        Interlocked.Exchange(ref signalProbe, next)?.Cancel();
+        if (next is not null)
+        {
+            _ = AudioSignalProbe.RunAsync(logger, targetId, next.Token);
+        }
+    }
+
+    // Mantem o receptor A2DP pronto para conexoes iniciadas pelo celular: cada alvo emparelhado fica
+    // escutando, e o mapa alvo -> dispositivo deixa o coordenador reconhecer quem abriu a conexao.
+    private async Task RefreshListeningAsync()
+    {
+        if (listeningRefreshRunning)
+        {
+            listeningRefreshPending = true;
+            return;
+        }
+
+        listeningRefreshRunning = true;
+        try
+        {
+            do
+            {
+                listeningRefreshPending = false;
+                await ApplyListeningAsync();
+            }
+            while (listeningRefreshPending && !disposed);
+        }
+        finally
+        {
+            listeningRefreshRunning = false;
+        }
+    }
+
+    private async Task ApplyListeningAsync()
+    {
+        var enabled = AppSettings.ReadAllowIncomingConnections();
+        try
+        {
+            if (!enabled)
+            {
+                await media.SetListeningAsync([], NoListeningDevices, lifetime.Token);
+                LogListeningApplied(enabled, targets: 0, mapped: 0);
+                return;
+            }
+
+            var targets = await a2dpService.GetAvailableDevicesAsync(lifetime.Token);
+            NoteA2dpDiscovery(targets.Count);
+            var targetDevices = MapListeningTargets(targets);
+            await media.SetListeningAsync(targets.Select(target => target.Id).ToArray(), targetDevices, lifetime.Token);
+            LogListeningApplied(enabled, targets.Count, targetDevices.Count);
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
+        {
+        }
+        catch (Exception exception)
+        {
+            NoteA2dpFailure(exception);
+            logger.Error("App.A2DP.Listening.Failed", exception, new Dictionary<string, object?>
+            {
+                ["enabled"] = enabled,
+            });
+        }
+    }
+
+    // So um par unico dispositivo <-> alvo e mapeado: um alvo casado por varios dispositivos continua
+    // escutado, mas sem dono, e o coordenador nao o atribui a ninguem.
+    private Dictionary<string, string> MapListeningTargets(IReadOnlyList<RemoteAudioDeviceInfo> targets)
+    {
+        var matchesByDevice = devices.Values
+            .Select(device => (device.Id, Targets: BluetoothDeviceCorrelation.FindMatches(device, targets)))
+            .ToArray();
+        var devicesPerTarget = matchesByDevice
+            .SelectMany(entry => entry.Targets)
+            .GroupBy(target => target.Id, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.Count(), StringComparer.OrdinalIgnoreCase);
+        var targetDevices = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (deviceId, matches) in matchesByDevice)
+        {
+            if (matches.Length == 1 && devicesPerTarget[matches[0].Id] == 1)
+            {
+                targetDevices[matches[0].Id] = deviceId;
+            }
+        }
+        return targetDevices;
+    }
+
+    private void LogListeningApplied(bool enabled, int targets, int mapped) =>
+        logger.Info("App.A2DP.Listening.Applied", new Dictionary<string, object?>
+        {
+            ["enabled"] = enabled,
+            ["targets"] = targets,
+            ["mapped"] = mapped,
+        });
 
 
     private void DeviceList_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -579,7 +709,7 @@ public sealed partial class MainPage : Page
                 HfpEnableButton.IsEnabled = true;
                 HfpEnableButton.Content = selectedHfpTransportId is null
                     ? "Reconsultar transporte HFP"
-                    : "Solicitar acesso HFP";
+                    : "Verificar chamadas";
                 HfpTransportText.Text = matchingHfpTargets.Length switch
                 {
                     1 => $"Transporte HFP confirmado: {matchingHfpTargets[0].AudioRoutingStatus}",
@@ -594,7 +724,7 @@ public sealed partial class MainPage : Page
                     : "HFP disponível para teste";
                 HfpStatusInfoBar.Message = selectedHfpTransportId is null
                     ? "Clique em Reconsultar transporte HFP para executar a descoberta real."
-                    : "Clique em Solicitar acesso HFP para pedir a permissão documentada ao Windows.";
+                    : "Clique em Verificar chamadas para pedir a permissão documentada ao Windows.";
             }
             else
             {
@@ -1002,19 +1132,6 @@ public sealed partial class MainPage : Page
         finally { activeDialog = null; }
     }
 
-    private void FilterComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        var filter = GetSelectedFilter();
-        logger.Info("App.Filter.Changed", new Dictionary<string, object?>
-        {
-            ["filter"] = filter.ToString(),
-        });
-        if (loaded && !disposed)
-        {
-            RefreshRows();
-            RefreshVisibleBatteryTelemetry(onlyMissing: true);
-        }
-    }
     private void MediaAudioButton_Click(object sender, RoutedEventArgs e) =>
         _ = RunOperationAsync(MediaAudioAsync);
 
@@ -1403,10 +1520,18 @@ public sealed partial class MainPage : Page
         SelectorBarSelectionChangedEventArgs args)
     {
         var showAudio = ReferenceEquals(sender.SelectedItem, AudioSelectorItem);
+        var showActivity = ReferenceEquals(sender.SelectedItem, ActivitySelectorItem);
         var showDiagnostics = ReferenceEquals(sender.SelectedItem, DiagnosticsSelectorItem);
-        SummaryView.Visibility = showAudio || showDiagnostics ? Visibility.Collapsed : Visibility.Visible;
+        SummaryView.Visibility = showAudio || showActivity || showDiagnostics ? Visibility.Collapsed : Visibility.Visible;
         AudioView.Visibility = showAudio ? Visibility.Visible : Visibility.Collapsed;
+        ActivityView.Visibility = showActivity ? Visibility.Visible : Visibility.Collapsed;
         DiagnosticsView.Visibility = showDiagnostics ? Visibility.Visible : Visibility.Collapsed;
+        if (showActivity)
+        {
+            // A aba reconstroi a janela visivel com o que chegou desde a ultima vez que esteve
+            // aberta; o feed em memoria ja recebeu os eventos em segundo plano.
+            RefreshActivitySurface();
+        }
         if (showDiagnostics)
         {
             // As superficies de sessao so se atualizam enquanto estao visiveis (caminho rapido
@@ -1439,47 +1564,39 @@ public sealed partial class MainPage : Page
             : $"Endpoint selecionado: {endpoint.Name}, mas ele não é o padrão do Windows; A2DP público usa o endpoint padrão.";
     }
 
-    private BluetoothDeviceFilter GetSelectedFilter()
-    {
-        return (FilterComboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() switch
-        {
-            nameof(BluetoothDeviceFilter.All) => BluetoothDeviceFilter.All,
-            nameof(BluetoothDeviceFilter.Paired) => BluetoothDeviceFilter.Paired,
-            nameof(BluetoothDeviceFilter.Ble) => BluetoothDeviceFilter.Ble,
-            nameof(BluetoothDeviceFilter.Classic) => BluetoothDeviceFilter.Classic,
-            nameof(BluetoothDeviceFilter.Audio) => BluetoothDeviceFilter.Audio,
-            nameof(BluetoothDeviceFilter.Smartphones) => BluetoothDeviceFilter.Smartphones,
-            nameof(BluetoothDeviceFilter.Peripherals) => BluetoothDeviceFilter.Peripherals,
-            _ => BluetoothDeviceFilter.Connected,
-        };
-    }
-
     private void RenderSelection(BluetoothDeviceModel device)
     {
         SelectionEmptyState.Visibility = Visibility.Collapsed;
         DeviceDetailContent.Visibility = Visibility.Visible;
         SelectedDeviceStatus.Visibility = Visibility.Visible;
         DetailSelectorBar.Visibility = Visibility.Visible;
+        DeviceMoreButton.Visibility = Visibility.Visible;
+        // A linha do dispositivo e o DataContext do cabecalho: acao principal e switch de audio
+        // so exibem o estado do modelo, o mesmo da lista e do flyout.
+        SelectedDevicePane.DataContext = Rows.FirstOrDefault(row => SameId(row.Id, device.Id));
         // O apelido e a exibicao escolhida pelo usuario; a identidade segue no Id real.
         SelectedDeviceName.Text = PreferenceFor(device.Id).DisplayName(device.Name);
         SelectedDeviceSubtitle.Text =
-            $"{BluetoothDeviceTextFormatter.FormatCategory(device.Category)} · observado em {device.LastUpdated.ToLocalTime():HH:mm:ss}";
+            $"{BluetoothDeviceTextFormatter.FormatCategory(device.Category)} · {BluetoothDeviceTextFormatter.FormatTransport(device.Transport)}";
         var connectedEndpointCount = device.Endpoints.Count(endpoint => endpoint.IsConnected == true);
         ConnectionStateText.Text = device.IsConnected
-            ? connectedEndpointCount > 1
-                ? $"Conectado · {connectedEndpointCount} endpoints ativos"
-                : "Conectado"
+            ? "Conectado"
             : device.IsPaired && device.IsPresent
                 ? "Emparelhado / presente"
                 : device.IsPaired
                     ? "Emparelhado / desconectado"
                     : "Desconectado";
+        ConnectionDotOn.Visibility = device.IsConnected ? Visibility.Visible : Visibility.Collapsed;
+        ConnectionDotOff.Visibility = device.IsConnected ? Visibility.Collapsed : Visibility.Visible;
         TransportText.Text = BluetoothDeviceTextFormatter.FormatTransport(device.Transport);
+        // A contagem de endpoints ativos e detalhe tecnico: fica em Avancado, nao no cabecalho.
         ConnectionTransportText.Text =
             BluetoothEndpointSelection.SelectPreferredConnection(device) is { } preferredEndpoint
                 ? BluetoothDeviceTextFormatter.FormatTransport(preferredEndpoint.Transport)
+                    + (connectedEndpointCount > 1 ? $" · {connectedEndpointCount} endpoints ativos" : string.Empty)
                 : "Não exposto pelo Windows";
-        RssiText.Text = device.Rssi is int rssi ? FormatRssi(rssi) : "Não exposto pelo Windows";
+        // 0 dBm e o valor que o Windows devolve quando nao conhece o sinal; exibi-lo como medida seria um numero inventado.
+        RssiText.Text = device.Rssi is int rssi && rssi != 0 ? FormatRssi(rssi) : "Não exposto pelo Windows";
         DeviceObservedText.Text = device.LastUpdated.ToLocalTime().ToString("HH:mm:ss");
         AddressText.Text = device.Address ?? "Não exposto pelo Windows";
         ContainerIdText.Text = device.ContainerId ?? "Não exposto pelo Windows";
@@ -1507,16 +1624,21 @@ public sealed partial class MainPage : Page
         DeviceDetailContent.Visibility = Visibility.Collapsed;
         SelectedDeviceStatus.Visibility = Visibility.Collapsed;
         DetailSelectorBar.Visibility = Visibility.Collapsed;
+        DeviceMoreButton.Visibility = Visibility.Collapsed;
+        // Sem linha selecionada, os bindings do cabecalho (acao principal, switch) ficam vazios.
+        SelectedDevicePane.DataContext = null;
         SelectedDeviceName.Text = "Selecione um dispositivo";
-        SelectedDeviceSubtitle.Text = "Escolha um dispositivo na lista para consultar seus detalhes e controles de áudio.";
+        SelectedDeviceSubtitle.Text = "Escolha um dispositivo na lista para ver a bateria, o áudio e os detalhes.";
         ConnectionStateText.Text = "—";
+        ConnectionDotOn.Visibility = Visibility.Collapsed;
+        ConnectionDotOff.Visibility = Visibility.Collapsed;
         TransportText.Text = "—";
         ConnectionTransportText.Text = "—";
         RssiText.Text = "—";
         DeviceObservedText.Text = "—";
         AddressText.Text = "—";
         ContainerIdText.Text = "—";
-        BatteryText.Text = "—";
+        ClearBatteryCard();
         BatteryTelemetryStatusText.Text = "—";
         BatterySourceText.Text = "—";
         BatteryConfidenceText.Text = "—";
@@ -1532,11 +1654,12 @@ public sealed partial class MainPage : Page
         MediaAudioButton.Content = "Nenhum alvo A2DP confirmado";
         A2dpTargetText.Text = "Alvo A2DP: aguardando seleção";
         HfpEnableButton.IsEnabled = false;
-        HfpEnableButton.Content = "Testar / habilitar chamadas";
+        HfpEnableButton.Content = "Verificar chamadas";
         HfpTransportText.Text = "Transporte HFP: aguardando seleção";
-        HfpStatusInfoBar.Severity = InfoBarSeverity.Warning;
-        HfpStatusInfoBar.Title = "HFP aguardando teste";
-        HfpStatusInfoBar.Message = "Selecione um smartphone e use o botão para solicitar o acesso real ao transporte telefônico.";
+        // Neutro ate o usuario pedir a verificacao: nada aqui e um problema ainda.
+        HfpStatusInfoBar.Severity = InfoBarSeverity.Informational;
+        HfpStatusInfoBar.Title = "Chamadas pelo PC: não verificado";
+        HfpStatusInfoBar.Message = "Selecione um smartphone e use o botão para ver o resultado real neste PC.";
         InspectButton.IsEnabled = false;
         AutoReconnectCheckBox.IsChecked = false;
         AutoReconnectCheckBox.IsEnabled = false;

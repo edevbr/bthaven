@@ -31,6 +31,8 @@ public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisp
     private readonly Dictionary<string, string> endpointLogicalKeys = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> reliableIdentityLogicalKeys = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, BluetoothDeviceObservation> endpointObservations = new(StringComparer.OrdinalIgnoreCase);
+    // Logical device id -> when this process observed it connected, for the disconnection entry.
+    private readonly Dictionary<string, DateTimeOffset> connectedSince = new(StringComparer.OrdinalIgnoreCase);
     // Fila compartilhada com um unico consumidor: a pagina consome por um supervisor que so reata
     // depois de a assinatura anterior terminar. SingleReader declara essa otimizacao porque dois
     // enumeradores concorrentes competiriam pelos eventos (cada um receberia so uma parte) em vez
@@ -345,6 +347,7 @@ public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisp
         }
 
         PublishChange(before, after, endpointId);
+        LogConnectionTransition(before, after, before?.ContainerId ?? endpointId);
         logger.Info("Bluetooth.Device.Removed", new Dictionary<string, object?>
         {
             ["deviceId"] = endpointId,
@@ -413,10 +416,13 @@ public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisp
         {
             PublishChange(before, oldGroupAfter);
             PublishChange(null, after);
+            LogConnectionTransition(before, oldGroupAfter, oldLogicalKey!);
+            LogConnectionTransition(null, after, newLogicalKey);
         }
         else
         {
             PublishChange(before, after);
+            LogConnectionTransition(before, after, newLogicalKey);
         }
 
         logger.Info(before is null ? "Bluetooth.Device.Added" : "Bluetooth.Device.Updated", new Dictionary<string, object?>
@@ -584,6 +590,51 @@ public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisp
 
     private static string EndpointKey(string endpointId, BluetoothTransport transport) =>
         $"{transport}:{endpointId}";
+
+    // A transicao de conexao e um evento de produto: o watcher publica atualizacoes de todo tipo
+    // (RSSI, nome, endpoints), mas conectar e desconectar sao as que o usuario acompanha. O tempo
+    // conectado e o desta sessao do processo; um dispositivo ja conectado quando o app abriu
+    // comeca a contar na primeira observacao.
+    private void LogConnectionTransition(BluetoothDeviceModel? before, BluetoothDeviceModel? after, string logicalKey)
+    {
+        var wasConnected = before?.IsConnected == true;
+        var isConnected = after?.IsConnected == true;
+        if (wasConnected == isConnected)
+        {
+            return;
+        }
+
+        double? connectedSeconds = null;
+        if (isConnected)
+        {
+            lock (sync)
+            {
+                connectedSince[logicalKey] = DateTimeOffset.UtcNow;
+            }
+        }
+        else
+        {
+            lock (sync)
+            {
+                if (connectedSince.Remove(logicalKey, out var connectedAt))
+                {
+                    connectedSeconds = Math.Round((DateTimeOffset.UtcNow - connectedAt).TotalSeconds, 1);
+                }
+            }
+        }
+
+        var model = isConnected ? after : before;
+        logger.Info(isConnected ? "Bluetooth.Device.Connected" : "Bluetooth.Device.Disconnected", new Dictionary<string, object?>
+        {
+            ["deviceId"] = logicalKey,
+            ["endpointId"] = model?.Id,
+            ["name"] = model?.Name,
+            ["transport"] = model?.Transport.ToString(),
+            ["category"] = model?.Category.ToString(),
+            ["connectedSeconds"] = connectedSeconds,
+            ["reason"] = after is null ? "Removed" : null,
+        });
+    }
 
     private void PublishChange(
         BluetoothDeviceModel? before,

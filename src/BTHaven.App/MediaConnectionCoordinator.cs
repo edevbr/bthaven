@@ -6,11 +6,19 @@ namespace BTHaven_App;
 
 // UI-free owner of target identity and the serialized connect/reconnect policy.
 // The page invokes this on its dispatcher; service notifications are marshalled there first.
-internal sealed class MediaConnectionCoordinator(A2dpSinkService sink, A2dpAutoReconnectService reconnect) : IDisposable
+// The inventory is the page's live device dictionary; it is only read on that same dispatcher.
+internal sealed class MediaConnectionCoordinator(
+    A2dpSinkService sink,
+    A2dpAutoReconnectService reconnect,
+    IReadOnlyDictionary<string, BluetoothDeviceModel>? inventory = null) : IDisposable
 {
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly Dictionary<string, string> bindings = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> invalidated = new(StringComparer.OrdinalIgnoreCase);
+    // Targets the sink keeps listening on for phone-initiated connections, with the device each one
+    // correlates to. A listened target opening is the phone connecting on its own, so this map is
+    // what identifies it even after a manual disconnect invalidated the binding.
+    private readonly Dictionary<string, string> listening = new(StringComparer.OrdinalIgnoreCase);
     // Set when the user asks for auto-reconnect before a target is confirmed. The request cannot
     // arm a loop until an A2DP target exists (arming one opens the connection), so it is applied by
     // the next successful connect of the same device instead of being dropped.
@@ -40,7 +48,20 @@ internal sealed class MediaConnectionCoordinator(A2dpSinkService sink, A2dpAutoR
         invalidated.Remove(targetId);
     }
 
+    // The device left the inventory: its bindings and its listening entries both go, so a late
+    // phone-initiated open cannot bring it back.
     public void RemoveDevice(string deviceId)
+    {
+        ForgetBindings(deviceId);
+        foreach (var target in listening.Where(pair => SameId(pair.Value, deviceId)).Select(pair => pair.Key).ToArray())
+        {
+            listening.Remove(target);
+        }
+    }
+
+    // Drops what the connect path knows about the device. Listening entries stay, so a manual
+    // disconnect still lets the phone reconnect from its own Bluetooth menu.
+    private void ForgetBindings(string deviceId)
     {
         if (armedTargetId is not null && SameId(bindings.GetValueOrDefault(armedTargetId), deviceId))
         {
@@ -67,13 +88,19 @@ internal sealed class MediaConnectionCoordinator(A2dpSinkService sink, A2dpAutoR
         if (sink.State != state || !SameId(sink.DeviceId, targetId)) return false;
         if (state == MediaAudioSinkState.Opened)
         {
-            if (targetId is null || invalidated.Contains(targetId)) return false;
-            var logicalId = bindings.GetValueOrDefault(targetId);
-            if (logicalId is null || !devices.ContainsKey(logicalId))
+            if (targetId is null) return false;
+            var logicalId = invalidated.Contains(targetId) ? null : ResolveOpenedDevice(targetId, devices);
+            if (logicalId is null)
             {
-                var matches = devices.Values.Where(device => device.Endpoints.Any(endpoint => SameId(endpoint.Id, targetId))).ToArray();
-                if (matches.Length != 1) return false;
-                logicalId = matches[0].Id;
+                // Not reachable through the connect path: only a listened target (the phone
+                // connecting from its own Bluetooth menu) may still become the active device.
+                if (!listening.TryGetValue(targetId, out var listenedDeviceId)
+                    || !devices.ContainsKey(listenedDeviceId))
+                {
+                    return false;
+                }
+                logicalId = listenedDeviceId;
+                Bind(targetId, logicalId);
             }
             ActiveDeviceId = logicalId;
         }
@@ -82,6 +109,29 @@ internal sealed class MediaConnectionCoordinator(A2dpSinkService sink, A2dpAutoR
             if (!reconnect.IsEnabled) ActiveDeviceId = null;
         }
         return true;
+    }
+
+    private string? ResolveOpenedDevice(string targetId, IReadOnlyDictionary<string, BluetoothDeviceModel> devices)
+    {
+        var logicalId = bindings.GetValueOrDefault(targetId);
+        if (logicalId is not null && devices.ContainsKey(logicalId)) return logicalId;
+        var matches = devices.Values.Where(device => device.Endpoints.Any(endpoint => SameId(endpoint.Id, targetId))).ToArray();
+        return matches.Length == 1 ? matches[0].Id : null;
+    }
+
+    public async Task SetListeningAsync(
+        IReadOnlyCollection<string> targetIds,
+        IReadOnlyDictionary<string, string> targetDevices,
+        CancellationToken cancellationToken)
+    {
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            listening.Clear();
+            foreach (var (targetId, deviceId) in targetDevices) listening[targetId] = deviceId;
+            await sink.SetListeningTargetsAsync(targetIds, cancellationToken);
+        }
+        finally { gate.Release(); }
     }
 
     public async Task<bool> ConnectAsync(
@@ -142,7 +192,19 @@ internal sealed class MediaConnectionCoordinator(A2dpSinkService sink, A2dpAutoR
     {
         if (targetId is null) return;
         armedTargetId = targetId;
+        ReportArmedConnection();
         await reconnect.EnableAsync(targetId, cancellationToken);
+    }
+
+    // Tells the reconnect loop whether Windows has the armed device connected, so it only opens
+    // audio over a link Windows made and never makes the PC call the phone.
+    public void ReportArmedConnection()
+    {
+        if (armedTargetId is not { } targetId || inventory is null) return;
+        var connected = bindings.TryGetValue(targetId, out var deviceId)
+            && inventory.TryGetValue(deviceId, out var device)
+            && device.IsConnected;
+        reconnect.ReportWindowsConnection(targetId, connected);
     }
 
     public async Task DisconnectAsync(string deviceId, CancellationToken cancellationToken)
@@ -153,7 +215,7 @@ internal sealed class MediaConnectionCoordinator(A2dpSinkService sink, A2dpAutoR
             if (!SameId(ActiveDeviceId, deviceId)) return;
             await reconnect.DisableAsync();
             armedTargetId = null;
-            RemoveDevice(deviceId);
+            ForgetBindings(deviceId);
             if (sink.DeviceId is { } targetId) invalidated.Add(targetId);
             await sink.DisconnectAsync(cancellationToken);
             ActiveDeviceId = null;

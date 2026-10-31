@@ -37,18 +37,10 @@
             ContextMenuMode="SecondWindow"
             IconSource="Assets/AppIcon.ico"
             NoLeftClickDelay="True"
-            PopupActivation="DoubleClick"
             ToolTipText="BTHaven">
-            <tb:TaskbarIcon.TrayPopup>
-                <Border Padding="14" MinWidth="220" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8">
-                    <StackPanel Spacing="6">
-                        <TextBlock Text="BTHaven" FontSize="16" FontWeight="SemiBold" />
-                        <TextBlock Text="Bluetooth Hub em execução" Opacity="0.72" />
-                    </StackPanel>
-                </Border>
-            </tb:TaskbarIcon.TrayPopup>
             <tb:TaskbarIcon.ContextFlyout>
                 <MenuFlyout AreOpenCloseAnimationsEnabled="False">
+                    <MenuFlyoutItem Text="Dispositivos" Click="TrayDevices_Click" />
                     <MenuFlyoutItem Text="Abrir" Click="TrayOpen_Click" />
                     <MenuFlyoutItem Text="Diagnósticos" Click="TrayDiagnostics_Click" />
                     <MenuFlyoutSeparator />

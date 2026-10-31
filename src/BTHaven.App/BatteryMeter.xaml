@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<UserControl
+    x:Class="BTHaven_App.BatteryMeter"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    IsTabStop="False">
+    <Grid Width="28" Height="12" VerticalAlignment="Center">
+        <Border x:Name="Outline"
+                Width="25"
+                HorizontalAlignment="Left"
+                BorderBrush="{ThemeResource TextFillColorTertiaryBrush}"
+                BorderThickness="1.5"
+                CornerRadius="3" />
+        <Border x:Name="Nub"
+                Width="2" Height="4"
+                HorizontalAlignment="Right"
+                Background="{ThemeResource TextFillColorTertiaryBrush}"
+                CornerRadius="0,1,1,0" />
+        <Border x:Name="Fill"
+                Width="19"
+                Margin="3"
+                HorizontalAlignment="Left"
+                Background="{ThemeResource SystemFillColorSuccessBrush}"
+                CornerRadius="1"
+                RenderTransformOrigin="0,0.5">
+            <Border.RenderTransform>
+                <ScaleTransform x:Name="FillScale" ScaleX="0" />
+            </Border.RenderTransform>
+        </Border>
+        <VisualStateManager.VisualStateGroups>
+            <VisualStateGroup x:Name="LevelStates">
+                <VisualState x:Name="Normal" />
+                <VisualState x:Name="Low">
+                    <VisualState.Setters>
+                        <Setter Target="Fill.Background" Value="{ThemeResource SystemFillColorCautionBrush}" />
+                    </VisualState.Setters>
+                </VisualState>
+                <VisualState x:Name="Critical">
+                    <VisualState.Setters>
+                        <Setter Target="Fill.Background" Value="{ThemeResource SystemFillColorCriticalBrush}" />
+                    </VisualState.Setters>
+                </VisualState>
+                <VisualState x:Name="Unknown">
+                    <VisualState.Setters>
+                        <Setter Target="Outline.Opacity" Value="0.55" />
+                        <Setter Target="Nub.Opacity" Value="0.55" />
+                    </VisualState.Setters>
+                </VisualState>
+            </VisualStateGroup>
+        </VisualStateManager.VisualStateGroups>
+    </Grid>
+</UserControl>

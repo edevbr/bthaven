@@ -597,10 +597,11 @@ public sealed class DiagnosticsExporterTests
             var logger = new TraceDiagnosticLogger(logDirectory);
             var logPath = logger.CurrentLogPath;
             Assert.NotNull(logPath);
-            // A linha de sessao + 4.999 sinteticas = exatamente o limite de 5.000.
+            // A linha de sessao + 4.998 sinteticas + o Diagnostics.ExportStarted que o exportador
+            // grava antes de ler = exatamente o limite de 5.000.
             File.AppendAllLines(
                 logPath!,
-                Enumerable.Range(0, 4999).Select(index => JsonSerializer.Serialize(new
+                Enumerable.Range(0, 4998).Select(index => JsonSerializer.Serialize(new
                 {
                     schemaVersion = "3",
                     @event = "Test.Fill",

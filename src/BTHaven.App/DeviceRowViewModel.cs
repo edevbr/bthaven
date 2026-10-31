@@ -18,8 +18,6 @@ public sealed class DeviceRowViewModel : INotifyPropertyChanged
     private string name = string.Empty;
     private string summary = string.Empty;
     private string statusText = string.Empty;
-    private string batteryText = "—";
-    private string telemetryText = string.Empty;
     private string telemetryAutomationText = string.Empty;
     private string mediaAutomationName = string.Empty;
     private string iconGlyph = string.Empty;
@@ -35,6 +33,24 @@ public sealed class DeviceRowViewModel : INotifyPropertyChanged
     // Capacidade de mídia do último modelo reconciliado, memorizada para reabilitar a linha no
     // fim de uma operação sem esperar outra passagem do watcher.
     private bool mediaToggleSupported;
+    // Eligibility of the last reconciled model alone, so finishing an operation never revives a
+    // stale "supported" for a device Windows no longer has connected.
+    private bool mediaEligible;
+    private string transportText = string.Empty;
+    private string hubStatusText = string.Empty;
+    private string batteryValueText = "—";
+    private string batteryNote = string.Empty;
+    private double batteryFraction;
+    private bool batteryHasPercentage;
+    private bool batteryIsCharging;
+    private bool batteryIsStale;
+    private BatteryLevel batteryLevel;
+    private bool showMediaSwitch;
+    private bool showConnectButton;
+    private string primaryActionLabel = string.Empty;
+    private bool hasMediaAction;
+    private bool showAccentAction;
+    private bool showQuietAction;
 
     public DeviceRowViewModel(
         BluetoothDeviceModel model,
@@ -54,8 +70,6 @@ public sealed class DeviceRowViewModel : INotifyPropertyChanged
     public string Name { get => name; private set => Set(ref name, value); }
     public string Summary { get => summary; private set => Set(ref summary, value); }
     public string StatusText { get => statusText; private set => Set(ref statusText, value); }
-    public string BatteryText { get => batteryText; private set => Set(ref batteryText, value); }
-    public string TelemetryText { get => telemetryText; private set => Set(ref telemetryText, value); }
     public string TelemetryAutomationText { get => telemetryAutomationText; private set => Set(ref telemetryAutomationText, value); }
     public string MediaAutomationName { get => mediaAutomationName; private set => Set(ref mediaAutomationName, value); }
     public string IconGlyph { get => iconGlyph; private set => Set(ref iconGlyph, value); }
@@ -68,6 +82,32 @@ public sealed class DeviceRowViewModel : INotifyPropertyChanged
     public bool MediaToggleEnabled { get => mediaToggleEnabled; private set => Set(ref mediaToggleEnabled, value); }
     public bool MediaEnabled { get => mediaEnabled; private set => Set(ref mediaEnabled, value); }
     public bool MediaToggleBusy { get => mediaToggleBusy; private set => Set(ref mediaToggleBusy, value); }
+
+    // Superficie compacta do flyout: a mesma linha alimenta a lista principal e o hub, e estes
+    // valores derivam so do modelo, da telemetria e do estado do switch de midia.
+    public string HubStatusText { get => hubStatusText; private set => Set(ref hubStatusText, value); }
+    public string BatteryValueText { get => batteryValueText; private set => Set(ref batteryValueText, value); }
+    public string BatteryNote { get => batteryNote; private set => Set(ref batteryNote, value); }
+    public double BatteryFraction { get => batteryFraction; private set => Set(ref batteryFraction, value); }
+    public bool BatteryHasPercentage { get => batteryHasPercentage; private set => Set(ref batteryHasPercentage, value); }
+    public bool BatteryIsCharging { get => batteryIsCharging; private set => Set(ref batteryIsCharging, value); }
+    public bool BatteryIsStale { get => batteryIsStale; private set => Set(ref batteryIsStale, value); }
+    public BatteryLevel BatteryLevel { get => batteryLevel; private set => Set(ref batteryLevel, value); }
+    public bool ShowMediaSwitch { get => showMediaSwitch; private set => Set(ref showMediaSwitch, value); }
+    public bool ShowConnectButton { get => showConnectButton; private set => Set(ref showConnectButton, value); }
+
+    // Acao principal do cabecalho de detalhe: um unico botao por estado (Conectar, Ativar audio
+    // ou Desativar audio). Deriva do mesmo estado do switch de midia, entao nunca discorda dele.
+    public string PrimaryActionLabel { get => primaryActionLabel; private set => Set(ref primaryActionLabel, value); }
+
+    /// <summary>O dispositivo aceita a acao de audio de midia (cartao de audio e botao principal).</summary>
+    public bool HasMediaAction { get => hasMediaAction; private set => Set(ref hasMediaAction, value); }
+
+    /// <summary>A acao e a recomendada agora (Conectar, Ativar audio): botao de destaque.</summary>
+    public bool ShowAccentAction { get => showAccentAction; private set => Set(ref showAccentAction, value); }
+
+    /// <summary>A acao desfaz algo ja ativo (Desativar audio): botao comum.</summary>
+    public bool ShowQuietAction { get => showQuietAction; private set => Set(ref showQuietAction, value); }
 
     // A linha e reutilizada entre reconciliacoes: a lista atualiza os valores no lugar
     // em vez de recriar os itens, para nao perder selecao/foco nem rolar a viewport.
@@ -93,12 +133,25 @@ public sealed class DeviceRowViewModel : INotifyPropertyChanged
         PreferenceAutomationText = BuildPreferenceAutomationText(effectivePreference);
         Summary = BuildSummary(model);
         StatusText = BuildStatus(model);
-        BatteryText = BuildBatteryText(telemetry);
-        TelemetryText = BuildTelemetryText(model);
-        TelemetryAutomationText = BuildTelemetryAutomationText(model, telemetry, DisplayName);
+        // A conexao entra na classificacao: sem ela "desconectado" e "o aparelho nao informou"
+        // seriam o mesmo "—".
+        var battery = BatteryRowDisplay.From(telemetry, model.IsConnected);
+        BatteryValueText = battery.Value;
+        BatteryNote = battery.Note;
+        BatteryFraction = battery.Fraction;
+        BatteryHasPercentage = battery.Percentage is not null;
+        BatteryIsCharging = battery.IsCharging;
+        BatteryIsStale = battery.IsStale;
+        BatteryLevel = battery.Level;
+        transportText = BluetoothDeviceTextFormatter.FormatTransportShort(
+            BluetoothEndpointSelection.SelectPreferredConnection(model)?.Transport ?? model.Transport);
+        TelemetryAutomationText = BuildTelemetryAutomationText(model, battery, DisplayName);
         MediaAutomationName = $"Áudio de mídia para {DisplayName}";
         IconGlyph = BuildGlyph(model.Category);
-        mediaToggleSupported = SupportsMediaToggle(model);
+        // Audio already playing keeps the switch usable even before (or after) Windows reports the
+        // link, so the user can always turn it off.
+        mediaEligible = SupportsMediaToggle(model);
+        mediaToggleSupported = mediaEligible || mediaEnabled;
         MediaToggleEnabled = mediaToggleSupported && !mediaToggleBusy;
         // Durante uma operacao a linha preserva o estado pedido pelo usuario; a conclusao
         // publica o estado autoritativo. Sem essa guarda, um evento do watcher no meio da
@@ -108,6 +161,7 @@ public sealed class DeviceRowViewModel : INotifyPropertyChanged
             MediaEnabled = mediaEnabled;
         }
         IsConnected = model.IsConnected;
+        RefreshHubState();
     }
 
     /// <summary>
@@ -126,6 +180,7 @@ public sealed class DeviceRowViewModel : INotifyPropertyChanged
         MediaToggleBusy = true;
         MediaEnabled = requested;
         MediaToggleEnabled = mediaToggleSupported && !mediaToggleBusy;
+        RefreshHubState();
         return true;
     }
 
@@ -139,7 +194,58 @@ public sealed class DeviceRowViewModel : INotifyPropertyChanged
     {
         MediaToggleBusy = false;
         MediaEnabled = mediaEnabled;
+        mediaToggleSupported = mediaEligible || mediaEnabled;
         MediaToggleEnabled = mediaToggleSupported && !mediaToggleBusy;
+        RefreshHubState();
+    }
+
+    // Regras do flyout. Uma linha conectada pelo Windows (ou com audio ativo) mostra o switch; o
+    // app nunca oferece conectar um aparelho desconectado, porque isso faria o PC chamar o celular.
+    // O slot do botao so aparece ocupado, como indicador de progresso. O estado ocupado so aparece como "Conectando"/"Desligando" para o usuario nao
+    // ver "ativo" antes de o Windows confirmar.
+    private void RefreshHubState()
+    {
+        var active = mediaEnabled && !mediaToggleBusy;
+        ShowMediaSwitch = mediaToggleSupported && (isConnected || active) && !(mediaToggleBusy && !isConnected);
+        ShowConnectButton = mediaToggleSupported && !isConnected && mediaToggleBusy;
+        HubStatusText = mediaToggleBusy
+            ? (mediaEnabled ? "Conectando áudio…" : "Desligando áudio…")
+            : active
+                ? "Áudio de mídia ativo"
+                : isConnected
+                    ? mediaToggleSupported
+                        ? "Conectado · mídia desligada"
+                        : $"Conectado · {transportText}"
+                    : statusText;
+
+        RefreshPrimaryAction(active);
+    }
+
+    // Sem capacidade de midia nao ha acao principal. Ocupado mostra o andamento no proprio
+    // botao (desabilitado pelo binding de MediaToggleEnabled); ativo oferece desligar; o resto
+    // oferece ativar o audio de um aparelho que o Windows ja conectou.
+    private void RefreshPrimaryAction(bool active)
+    {
+        HasMediaAction = mediaToggleSupported;
+        if (!mediaToggleSupported)
+        {
+            PrimaryActionLabel = string.Empty;
+            ShowAccentAction = false;
+            ShowQuietAction = false;
+            return;
+        }
+
+        if (mediaToggleBusy)
+        {
+            PrimaryActionLabel = mediaEnabled ? "Conectando áudio…" : "Desligando áudio…";
+            ShowAccentAction = true;
+            ShowQuietAction = false;
+            return;
+        }
+
+        PrimaryActionLabel = active ? "Desativar áudio" : "Ativar áudio";
+        ShowAccentAction = !active;
+        ShowQuietAction = active;
     }
 
     // A regra mora no Core: a politica de reconexao usa exatamente a mesma elegibilidade.
@@ -172,89 +278,42 @@ public sealed class DeviceRowViewModel : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
     }
 
-    private static string BuildBatteryText(BatteryTelemetryEntry? telemetry)
-    {
-        if (telemetry?.Current is { } current)
-        {
-            return current.Percentage is int percentage
-                ? BatteryTextFormatter.FormatPercentage(percentage, current.IsCharging)
-                : current.IsCharging switch { true => "Carregando", false => "Não carregando", _ => "—" };
-        }
-
-        if (telemetry?.LastAvailable is not { } lastAvailable)
-        {
-            return "—";
-        }
-
-        var lastValue = lastAvailable.Percentage is int lastPercentage
-            ? BatteryTextFormatter.FormatPercentage(lastPercentage, lastAvailable.IsCharging)
-            : lastAvailable.IsCharging switch
-            {
-                true => "carregando",
-                false => "não carregando",
-                _ => null,
-            };
-        return lastValue is null
-            ? "—"
-            : $"Última bateria: {lastValue} · {lastAvailable.LastUpdated.ToLocalTime():HH:mm}";
-    }
-
-    private static string BuildTelemetryText(BluetoothDeviceModel model)
-    {
-        var rssi = model.Rssi is int value ? FormatRssi(value) : null;
-        var observed = $"observado {model.LastUpdated.ToLocalTime():HH:mm:ss}";
-        return string.Join(
-            " · ",
-            new[] { rssi, observed }.Where(value => value is not null));
-    }
-
     private static string BuildTelemetryAutomationText(
         BluetoothDeviceModel model,
-        BatteryTelemetryEntry? telemetry,
+        BatteryRowDisplay battery,
         string displayName)
     {
-        var battery = BuildBatteryAutomationText(telemetry);
+        var batteryText = BuildBatteryAutomationText(battery);
         var transport = BluetoothDeviceTextFormatter.FormatTransport(
             BluetoothEndpointSelection.SelectPreferredConnection(model)?.Transport ?? model.Transport);
         var rssi = model.Rssi is int value ? $" · {FormatRssi(value)}" : string.Empty;
         // O nome abre a leitura da linha e o estado de conexão acompanha: sem eles varias
         // linhas soam iguais no leitor de tela, que le este AutomationProperties.Name.
-        return $"{displayName} · {BuildStatus(model)} · {battery} · {transport}{rssi} · observado {model.LastUpdated.ToLocalTime():HH:mm:ss}";
+        return $"{displayName} · {BuildStatus(model)} · {batteryText} · {transport}{rssi} · observado {model.LastUpdated.ToLocalTime():HH:mm:ss}";
     }
 
-    private static string BuildBatteryAutomationText(BatteryTelemetryEntry? telemetry)
+    // Com porcentagem o leitor de tela le o valor e, se for antigo ou carregando, o contexto; sem
+    // porcentagem le o motivo ("o aparelho nao informou a bateria"), nunca so "indisponivel".
+    private static string BuildBatteryAutomationText(BatteryRowDisplay battery)
     {
-        if (telemetry?.Current is { } current)
+        if (battery.Percentage is not null)
         {
-            return current.Percentage is int percentage
-                ? $"Bateria {BatteryTextFormatter.FormatPercentage(percentage, current.IsCharging)}"
-                : current.IsCharging switch
-                {
-                    true => "Bateria carregando; porcentagem indisponível",
-                    false => "Bateria não está carregando; porcentagem indisponível",
-                    _ => "Bateria indisponível",
-                };
+            var text = $"Bateria {battery.Value}";
+            if (battery.IsCharging)
+            {
+                text += " · carregando";
+            }
+            if (battery.IsStale)
+            {
+                text += $" · {battery.Note}";
+            }
+            return text;
         }
 
-        if (telemetry?.LastAvailable is { } lastAvailable)
-        {
-            var prefix = telemetry.Status == BatteryTelemetryStatus.Loading
-                ? "Consulta de bateria em andamento"
-                : "Bateria atual indisponível";
-            var lastValue = lastAvailable.Percentage is int lastPercentage
-                ? BatteryTextFormatter.FormatPercentage(lastPercentage, lastAvailable.IsCharging)
-                : lastAvailable.IsCharging switch
-                {
-                    true => "carregando; porcentagem indisponível",
-                    false => "não carregando; porcentagem indisponível",
-                    _ => "indisponível",
-                };
-            return $"{prefix} · Última bateria: {lastValue} · {lastAvailable.LastUpdated.ToLocalTime():HH:mm}";
-        }
-
-        return telemetry?.Status == BatteryTelemetryStatus.Loading
-            ? "Consulta de bateria em andamento"
-            : "Bateria indisponível";
+        var headline = battery.Headline;
+        return headline.Length == 0
+            ? "Bateria indisponível"
+            : $"Bateria: {char.ToLowerInvariant(headline[0])}{headline[1..]}";
     }
 
     private static string FormatRssi(int value) =>

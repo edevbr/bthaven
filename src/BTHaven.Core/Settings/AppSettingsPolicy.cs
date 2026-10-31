@@ -27,6 +27,11 @@ public static class AppSettingsPolicy
     /// <summary>Battery history and alerts are opt-in, so the default is off.</summary>
     public const bool DefaultBatteryHistoryEnabled = false;
 
+    /// <summary>
+    /// Listening for phone-initiated A2DP is on by default: without a started connection Windows offers the phone no media profile and it drops the link within seconds.
+    /// </summary>
+    public const bool DefaultAllowIncomingConnections = true;
+
     public static AppCloseBehavior DefaultCloseBehavior => AppCloseBehavior.HideToTray;
 
     public static int ClampRetentionFileLimit(int value) =>
@@ -90,4 +95,9 @@ public static class AppSettingsPolicy
         bool.TryParse(stored, out var enabled) && enabled;
 
     public static string FormatBatteryHistoryEnabled(bool enabled) => enabled ? bool.TrueString : bool.FalseString;
+
+    public static bool ParseAllowIncomingConnections(string? stored) =>
+        bool.TryParse(stored, out var allowed) ? allowed : DefaultAllowIncomingConnections;
+
+    public static string FormatAllowIncomingConnections(bool allowed) => allowed ? bool.TrueString : bool.FalseString;
 }

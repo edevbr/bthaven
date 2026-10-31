@@ -16,8 +16,8 @@ public sealed class BatteryTelemetryCoordinatorTests
             [
                 Device("omega"),
                 Device("selected"),
-                Device("beta", isConnected: true),
-                Device("alpha", isConnected: true),
+                Device("beta"),
+                Device("alpha"),
             ],
             priorityDeviceId: "selected");
 
@@ -50,6 +50,25 @@ public sealed class BatteryTelemetryCoordinatorTests
         Assert.Equal(new[] { "present" }, service.Starts);
         Assert.True(coordinator.TryGet("present", out _));
         Assert.False(coordinator.TryGet("absent", out _));
+    }
+
+    [Fact]
+    public async Task Refresh_does_not_query_present_devices_that_are_not_connected()
+    {
+        var service = new ControlledBatteryService();
+        var coordinator = new BatteryTelemetryCoordinator(service);
+
+        var refresh = coordinator.RefreshAsync(
+            [Device("connected"), Device("idle", isConnected: false)],
+            priorityDeviceId: "idle");
+
+        await service.WaitForStartsAsync(1);
+        service.CompleteAll(Available(55));
+        await refresh;
+
+        Assert.Equal(new[] { "connected" }, service.Starts);
+        Assert.True(coordinator.TryGet("connected", out _));
+        Assert.False(coordinator.TryGet("idle", out _));
     }
 
     [Fact]
@@ -258,7 +277,7 @@ public sealed class BatteryTelemetryCoordinatorTests
     private static BluetoothDeviceModel Device(
         string id,
         bool isPresent = true,
-        bool isConnected = false) => new()
+        bool isConnected = true) => new()
     {
         Id = id,
         Name = id,

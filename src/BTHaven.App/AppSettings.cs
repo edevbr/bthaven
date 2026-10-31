@@ -16,6 +16,8 @@ internal static class AppSettings
     private const string PreferredDeviceIdKey = "PreferredBluetoothDeviceId";
     private const string CloseBehaviorKey = "AppCloseBehavior";
     private const string BatteryHistoryKey = "BatteryHistoryEnabled";
+    // V2: a build briefly shipped this off by default; the new key drops any value saved meanwhile.
+    private const string AllowIncomingConnectionsKey = "AllowIncomingA2dpConnectionsV2";
     private const string DevicePreferencesKey = "BluetoothDevicePreferences";
 
     private static ApplicationDataContainer Settings => ApplicationData.Current.LocalSettings;
@@ -37,6 +39,12 @@ internal static class AppSettings
 
     public static void WriteBatteryHistoryEnabled(bool enabled) =>
         WriteString(BatteryHistoryKey, AppSettingsPolicy.FormatBatteryHistoryEnabled(enabled));
+
+    public static bool ReadAllowIncomingConnections() =>
+        AppSettingsPolicy.ParseAllowIncomingConnections(ReadString(AllowIncomingConnectionsKey));
+
+    public static void WriteAllowIncomingConnections(bool allowed) =>
+        WriteString(AllowIncomingConnectionsKey, AppSettingsPolicy.FormatAllowIncomingConnections(allowed));
 
     public static BluetoothDevicePreferenceBook ReadDevicePreferences() =>
         BluetoothDevicePreferenceBook.Parse(ReadString(DevicePreferencesKey));

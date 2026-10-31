@@ -75,19 +75,24 @@ public sealed partial class MainPage
         }
     }
 
-    private void MediaToggleSwitch_Toggled(object sender, RoutedEventArgs e) =>
-        _ = RunOperationAsync(() => ToggleMediaAsync(sender));
-
-    private async Task ToggleMediaAsync(object sender)
+    private void MediaToggleSwitch_Toggled(object sender, RoutedEventArgs e)
     {
-        if (sender is not ToggleSwitch toggle
-            || toggle.DataContext is not DeviceRowViewModel row
-            || !devices.TryGetValue(row.Id, out var device))
+        if (sender is ToggleSwitch { DataContext: DeviceRowViewModel row } toggle)
+        {
+            var requested = toggle.IsOn;
+            _ = RunOperationAsync(() => ToggleMediaAsync(row, requested));
+        }
+    }
+
+    // Compartilhada pela lista principal e pelo flyout: quem chama so entrega a linha e o valor
+    // pedido; o estado exibido continua pertencendo ao modelo da linha.
+    private async Task ToggleMediaAsync(DeviceRowViewModel row, bool requested)
+    {
+        if (!devices.TryGetValue(row.Id, out var device))
         {
             return;
         }
 
-        var requested = toggle.IsOn;
         // O estado do switch pertence ao modelo da linha: o pedido do usuário vira o valor
         // exibido e o "ocupado" desabilita o controle pelo binding. A conclusão publica o
         // estado autoritativo do coordenador, então uma conexão que falha volta a "desligado"

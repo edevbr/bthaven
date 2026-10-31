@@ -19,7 +19,15 @@ internal interface IA2dpReconnectSink
 
 public sealed class A2dpAutoReconnectService : IAsyncDisposable
 {
+    // After Windows connects the phone it usually reopens media audio by itself; opening from the PC
+    // in that window replaces (and drops) the connection the phone is opening.
+    internal static readonly TimeSpan PhoneOpenGrace = TimeSpan.FromSeconds(3);
+
     private readonly object sync = new();
+    // Windows' own Bluetooth link for one target, pushed by the shell. Without a report the loop
+    // keeps its original behaviour; with one it never opens audio for a link Windows has not made.
+    private WindowsLink? windowsLink;
+    private TaskCompletionSource windowsLinkChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly SemaphoreSlim lifecycleGate = new(1, 1);
     private readonly IA2dpReconnectSink sink;
     private readonly IWindowsDiagnosticLogger logger;
@@ -96,6 +104,45 @@ public sealed class A2dpAutoReconnectService : IAsyncDisposable
             lifecycleGate.Release();
         }
     }
+
+    public void ReportWindowsConnection(string targetId, bool isConnected)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(targetId);
+        TaskCompletionSource changed;
+        lock (sync)
+        {
+            if (windowsLink is { } known && SameTarget(known.TargetId, targetId) && known.IsConnected == isConnected)
+            {
+                return;
+            }
+
+            windowsLink = new WindowsLink(targetId, isConnected);
+            changed = windowsLinkChanged;
+            windowsLinkChanged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        logger.Info("A2DP.AutoReconnect.WindowsLinkReported", new Dictionary<string, object?>
+        {
+            ["deviceId"] = targetId,
+            ["connected"] = isConnected,
+        });
+        changed.TrySetResult();
+    }
+
+    // The link and the signal are read together, so a report that lands between them is not lost.
+    private bool? ReadWindowsLink(string targetId, out Task changed)
+    {
+        lock (sync)
+        {
+            changed = windowsLinkChanged.Task;
+            return windowsLink is { } known && SameTarget(known.TargetId, targetId) ? known.IsConnected : null;
+        }
+    }
+
+    private static bool SameTarget(string left, string right) =>
+        string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+
+    private sealed record WindowsLink(string TargetId, bool IsConnected);
 
     public async Task DisableAsync()
     {
@@ -209,17 +256,43 @@ public sealed class A2dpAutoReconnectService : IAsyncDisposable
     private async Task RunAsync(string requestedDeviceId, CancellationToken cancellationToken)
     {
         var backoff = new ReconnectBackoff();
+        // Audio already opened during the current Windows link: if the phone or the user closes media
+        // audio while the link stays up, reopening it would override that choice.
+        var openedOnLink = false;
+        var graceDue = false;
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var link = ReadWindowsLink(requestedDeviceId, out var linkChanged);
             if (sink.IsEnabled && string.Equals(sink.DeviceId, requestedDeviceId, StringComparison.OrdinalIgnoreCase))
             {
+                openedOnLink = true;
                 logger.Debug("A2DP.AutoReconnect.Waiting", new Dictionary<string, object?>
                 {
                     ["deviceId"] = requestedDeviceId,
                     ["state"] = sink.State.ToString(),
                 });
                 await WaitForStateChangeOrTimeoutAsync(cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
+            if (link is false || (link is true && openedOnLink))
+            {
+                // Opening now would make the PC call the phone (link down) or fight the phone (link up).
+                openedOnLink &= link is true;
+                logger.Info(
+                    link is false ? "A2DP.AutoReconnect.WaitingForWindowsLink" : "A2DP.AutoReconnect.HeldOnLiveLink",
+                    new Dictionary<string, object?> { ["deviceId"] = requestedDeviceId });
+                await linkChanged.WaitAsync(cancellationToken).ConfigureAwait(false);
+                graceDue = link is false;
+                backoff.Reset();
+                continue;
+            }
+
+            if (link is true && graceDue)
+            {
+                graceDue = false;
+                await delayAsync(PhoneOpenGrace, cancellationToken).ConfigureAwait(false);
                 continue;
             }
 
@@ -286,6 +359,7 @@ public sealed class A2dpAutoReconnectService : IAsyncDisposable
             }
 
             backoff.Reset();
+            openedOnLink = true;
             logger.Info("A2DP.AutoReconnect.Succeeded", new Dictionary<string, object?>
             {
                 ["deviceId"] = requestedDeviceId,

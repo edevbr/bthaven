@@ -16,6 +16,11 @@ public sealed class WindowsDevicePropertiesBatteryProvider : IBatteryProvider
         WindowsDevicePropertyNames.ChargingState,
     ];
 
+    // Os ids de endpoint (Bluetooth#Bluetooth... / BluetoothLE#BluetoothLE...) sao AEPs. Sem o
+    // kind explicito a consulta olha interfaces de dispositivo e nunca encontra o endpoint, entao
+    // nenhuma propriedade de bateria chegava a ser lida.
+    internal const DeviceInformationKind EndpointKind = DeviceInformationKind.AssociationEndpoint;
+
     private readonly IWindowsDiagnosticLogger logger;
 
     public WindowsDevicePropertiesBatteryProvider(IWindowsDiagnosticLogger? logger = null)
@@ -23,7 +28,10 @@ public sealed class WindowsDevicePropertiesBatteryProvider : IBatteryProvider
         this.logger = logger ?? NullDiagnosticLogger.Instance;
     }
 
-    public string Name => "windows-device-properties";
+    /// <summary>Identificador gravado em <c>BatteryState.Source</c>; a interface o traduz para texto.</summary>
+    public const string SourceName = "windows-device-properties";
+
+    public string Name => SourceName;
 
     public async Task<BatteryState> GetBatteryAsync(
         BluetoothDeviceModel device,
@@ -48,20 +56,22 @@ public sealed class WindowsDevicePropertiesBatteryProvider : IBatteryProvider
         foreach (var endpoint in endpoints)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var selector = $"System.Devices.Aep.AepId:=\"{EscapeAqs(endpoint.Id)}\"";
             logger.Debug("Battery.WindowsProperties.QueryStarted", new Dictionary<string, object?>
             {
                 ["deviceId"] = device.Id,
                 ["endpointId"] = endpoint.Id,
                 ["name"] = device.Name,
-                ["selector"] = selector,
+                ["kind"] = EndpointKind.ToString(),
                 ["properties"] = RequestedProperties,
             });
 
-            IReadOnlyList<DeviceInformation> matches;
+            DeviceInformation? info;
             try
             {
-                matches = await DeviceInformation.FindAllAsync(selector, RequestedProperties);
+                // Busca direta pelo id: responde em milissegundos. O filtro AepId de FindAllAsync
+                // varre a enumeracao e levou ~50 s por endpoint numa medicao local, o que deixava
+                // a bateria em "Consultando" por mais de um minuto.
+                info = await DeviceInformation.CreateFromIdAsync(endpoint.Id, RequestedProperties, EndpointKind);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -77,9 +87,14 @@ public sealed class WindowsDevicePropertiesBatteryProvider : IBatteryProvider
                 continue;
             }
 
-            var info = matches.FirstOrDefault();
             if (info is null)
             {
+                logger.Info("Battery.WindowsProperties.EndpointNotFound", new Dictionary<string, object?>
+                {
+                    ["deviceId"] = device.Id,
+                    ["endpointId"] = endpoint.Id,
+                    ["kind"] = EndpointKind.ToString(),
+                });
                 continue;
             }
 
@@ -153,11 +168,5 @@ public sealed class WindowsDevicePropertiesBatteryProvider : IBatteryProvider
             ["reason"] = "No endpoint exposed a usable percentage or charging state",
         });
         return BatteryState.Unavailable(Name);
-    }
-
-    private static string EscapeAqs(string value)
-    {
-        return value.Replace("\\", "\\\\", StringComparison.Ordinal)
-            .Replace("\"", "\\\"", StringComparison.Ordinal);
     }
 }

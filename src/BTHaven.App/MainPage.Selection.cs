@@ -14,6 +14,7 @@ public sealed partial class MainPage
     {
         var visible = GetVisibleDevices();
         ReconcileRowsAndSelection(visible);
+        SynchronizeHub();
 
         logger.Debug("App.Rows.Refreshed", new Dictionary<string, object?>
         {
@@ -165,6 +166,7 @@ public sealed partial class MainPage
         if (deviceId is null || !devices.TryGetValue(deviceId, out var device))
         {
             ClearSelection();
+            RefreshActivitySurface();
             return;
         }
 
@@ -184,6 +186,8 @@ public sealed partial class MainPage
         RenderSelection(device);
         RestoreReconnectPreference(device);
         RefreshBatteryTelemetryForSelection(device, selectionEpoch);
+        RefreshActivitySurface();
+        RefreshActivitySnapshot();
         _ = RefreshSelectedDeviceCapabilitiesAsync(device.Id, selectionEpoch);
     }
 

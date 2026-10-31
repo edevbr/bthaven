@@ -79,7 +79,10 @@ public sealed class GattBatteryProvider : IBatteryProvider, IAsyncDisposable
         this.logger = logger ?? NullDiagnosticLogger.Instance;
     }
 
-    public string Name => "gatt-0x180f-0x2a19";
+    /// <summary>Identificador gravado em <c>BatteryState.Source</c>; a interface o traduz para texto.</summary>
+    public const string SourceName = "gatt-0x180f-0x2a19";
+
+    public string Name => SourceName;
 
     public event EventHandler<BatteryState>? BatteryChanged;
 

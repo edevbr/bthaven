@@ -37,15 +37,18 @@ provenance, A2DP media playback from a paired phone, and an evidence-gated inves
 | **Device list** | Real-time list from `DeviceWatcher` events (no polling) with filters: all, connected, paired, Bluetooth LE, Bluetooth Classic, audio, smartphones, peripherals; `paired`, `present` and `connected` are kept as separate observations |
 | **Device detail** | Connection state, transport, address, `ContainerId`, battery value and source, observed capabilities; detailed on-demand inspection (Windows properties, GATT, RFCOMM) |
 | **Battery** | Provider chain showing source, confidence and observation time; `unavailable` when no source is trustworthy |
-| **Media audio (A2DP)** | Official `AudioPlaybackConnection` path for the selected phone, Windows output endpoint selector with a warning when it is not the system default |
-| **A2DP reconnect** | Capped backoff schedule (1, 2, 5, 10, 30, 60 s), per-device preference persisted locally, **off by default**; arms only after discovery confirms a present, media-eligible target |
+| **Media audio (A2DP)** | Official `AudioPlaybackConnection` path for the selected phone, Windows output endpoint selector with a warning when it is not the system default; BTHaven never pairs, connects or disconnects Bluetooth — it only opens or closes the A2DP audio of a device Windows already reports as connected |
+| **Audio started by the phone** | On by default: keeps a started, unopened `AudioPlaybackConnection` for every paired A2DP source while the app runs (tray-only included), so the phone can connect from its own Bluetooth menu; without it Windows offers the phone no media profile and the phone drops the link after 3-4 s |
+| **A2DP reconnect** | Capped backoff schedule (1, 2, 5, 10, 30, 60 s), per-device preference persisted locally, **off by default**; arms only after discovery confirms a connected, media-eligible target, follows the Windows link and waits 3 s on a disconnected-to-connected transition before opening from the PC |
 | **Search, pins, aliases** | Local search over name, alias, id and address; pins and favorites in a deterministic pinned-first order; display-only alias that never replaces the real device id |
 | **Battery history and alerts** | Opt-in; low-battery alert at 20% (re-arm at 25%), at most one *attempted* notification per device per hour in the current session; built only from real readings, kept in memory, excluded from exports |
 | **Session timeline** | Bounded, in-memory timeline of device, battery and A2DP observations |
+| **Activity tab** | Live feed of the same structured events written to the JSONL log: device connection/disconnection with connected duration, A2DP open/close/retry, battery and usage events, category filters, an "only this device" filter and a session summary (connections, disconnections, alerts, live events); bounded in memory and clearing it never deletes log files |
+| **Session summary on exit** | Shutdown writes an `App.Session.Ended` entry with uptime, connection counts, alerts and the A2DP state |
 | **Diagnostics** | Truthful setup/health report (adapter, OS/runtime/package, render/capture endpoints, A2DP state; HFP shown as gated/not assessed until its explicit button runs), log viewer with redaction toggle, diagnostics ZIP export (schema 5) with a privacy/completeness `manifest.json` |
 | **Phone calls** | A button that calls the real `PhoneLineTransportDevice` access/registration path and reports the actual system result |
 | **Remote phone volume** | Capability reporting that leaves controls unavailable when Windows exposes no supported route |
-| **Tray and settings** | Tray icon (open / diagnostics / exit); settings for close behaviour (hide to tray by default), shared log retention (20/40/100/200 files, 40 by default) and the battery-history opt-in |
+| **Tray and settings** | Tray icon (open / diagnostics / exit); settings for close behaviour (hide to tray by default), audio started by the phone, start with Windows (tray only), shared log retention (20/40/100/200 files, 40 by default) and the battery-history opt-in; single-instance — a second launch activates the running instance instead of creating a second A2DP owner |
 
 The application UI strings are currently Portuguese (pt-BR); repository documentation is English.
 

@@ -182,10 +182,12 @@ public sealed class BluetoothDeviceProjectionTests
             Name = "Phone",
             Endpoints =
             [
-                new BluetoothEndpointReference { Id = "classic-endpoint", Transport = BluetoothTransport.Classic },
-                new BluetoothEndpointReference { Id = "dual-endpoint", Transport = BluetoothTransport.DualMode },
-                new BluetoothEndpointReference { Id = "ble-endpoint", Transport = BluetoothTransport.LowEnergy },
-                new BluetoothEndpointReference { Id = string.Empty, Transport = BluetoothTransport.LowEnergy },
+                new BluetoothEndpointReference { Id = "classic-endpoint", Transport = BluetoothTransport.Classic, IsConnected = true },
+                new BluetoothEndpointReference { Id = "dual-endpoint", Transport = BluetoothTransport.DualMode, IsConnected = true },
+                new BluetoothEndpointReference { Id = "a-ble-disconnected", Transport = BluetoothTransport.LowEnergy, IsConnected = false },
+                new BluetoothEndpointReference { Id = "a-ble-unknown", Transport = BluetoothTransport.LowEnergy },
+                new BluetoothEndpointReference { Id = "ble-endpoint", Transport = BluetoothTransport.LowEnergy, IsConnected = true },
+                new BluetoothEndpointReference { Id = string.Empty, Transport = BluetoothTransport.LowEnergy, IsConnected = true },
             ],
         };
 

@@ -11,22 +11,6 @@ namespace BTHaven.Windows.Bluetooth;
 
 public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisposable
 {
-    private static readonly IReadOnlyList<string> RequestedProperties =
-    [
-        WindowsDevicePropertyNames.IsConnected,
-        WindowsDevicePropertyNames.IsPaired,
-        WindowsDevicePropertyNames.IsPresent,
-        WindowsDevicePropertyNames.DeviceAddress,
-        WindowsDevicePropertyNames.Manufacturer,
-        WindowsDevicePropertyNames.ModelName,
-        WindowsDevicePropertyNames.SignalStrength,
-        WindowsDevicePropertyNames.ContainerId,
-        WindowsDevicePropertyNames.Category,
-        WindowsDevicePropertyNames.BatteryLife,
-        WindowsDevicePropertyNames.BatteryPlusCharging,
-        WindowsDevicePropertyNames.ChargingState,
-    ];
-
     private readonly object sync = new();
     private readonly Dictionary<string, string> endpointLogicalKeys = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> reliableIdentityLogicalKeys = new(StringComparer.OrdinalIgnoreCase);
@@ -44,15 +28,27 @@ public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisp
         AllowSynchronousContinuations = false,
     });
     private readonly IWindowsDiagnosticLogger logger;
+    private readonly Func<BluetoothTransport, IBluetoothEndpointWatcher> createWatcher;
     private Task? startTask;
     private long startupGeneration;
-    private DeviceWatcher? classicWatcher;
-    private DeviceWatcher? bleWatcher;
+    // Canceled when the watchers of the current generation stop, so WatchAsync fails instead of
+    // waiting forever on a queue nobody writes to anymore.
+    private CancellationTokenSource watchersStopped = new();
+    private IBluetoothEndpointWatcher? classicWatcher;
+    private IBluetoothEndpointWatcher? bleWatcher;
     private bool disposed;
 
     public BluetoothDeviceManager(IWindowsDiagnosticLogger? logger = null)
+        : this(logger, WindowsBluetoothEndpointWatcher.Create)
+    {
+    }
+
+    internal BluetoothDeviceManager(
+        IWindowsDiagnosticLogger? logger,
+        Func<BluetoothTransport, IBluetoothEndpointWatcher> createWatcher)
     {
         this.logger = logger ?? NullDiagnosticLogger.Instance;
+        this.createWatcher = createWatcher;
     }
 
     public async Task<IReadOnlyList<BluetoothDeviceModel>> GetDevicesAsync(
@@ -90,17 +86,33 @@ public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisp
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         logger.Info("Bluetooth.Watch.Subscribed");
-        await EnsureStartedAsync(cancellationToken).ConfigureAwait(false);
-        await foreach (var change in changes.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+        var stopped = await EnsureStartedAsync(cancellationToken).ConfigureAwait(false);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, stopped);
+        while (await WaitForChangeAsync(linked.Token, cancellationToken).ConfigureAwait(false))
         {
-            yield return change;
+            while (changes.Reader.TryRead(out var change))
+            {
+                yield return change;
+            }
         }
         logger.Info("Bluetooth.Watch.Completed");
     }
 
+    private async ValueTask<bool> WaitForChangeAsync(CancellationToken linkedToken, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await changes.Reader.WaitToReadAsync(linkedToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new InvalidOperationException("The Bluetooth device watchers stopped; subscribe again to restart them.");
+        }
+    }
+
     public ValueTask DisposeAsync()
     {
-        DeviceWatcher?[] watchers;
+        IBluetoothEndpointWatcher?[] watchers;
         lock (sync)
         {
             if (disposed)
@@ -163,16 +175,19 @@ public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisp
     internal bool TryReadChangeForTesting(out BluetoothDeviceChange? change) =>
         changes.Reader.TryRead(out change);
 
-    private async Task EnsureStartedAsync(CancellationToken cancellationToken)
+    // Returns the token that is canceled when the watchers it started (or found running) stop.
+    private async Task<CancellationToken> EnsureStartedAsync(CancellationToken cancellationToken)
     {
         Task task;
         long generation;
+        CancellationToken stopped;
         lock (sync)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
             if (startTask is null)
             {
                 startupGeneration++;
+                watchersStopped = new CancellationTokenSource();
                 var attempt = StartCoreAsync(startupGeneration);
                 // CreateWatcher or Start can fail before the attempt awaits anything, so it is already
                 // complete here and no Stopped event will ever arrive to release it. A faulted or canceled
@@ -187,11 +202,13 @@ public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisp
             }
 
             generation = startupGeneration;
+            stopped = watchersStopped.Token;
         }
 
         try
         {
             await task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return stopped;
         }
         catch
         {
@@ -212,29 +229,13 @@ public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisp
     {
         var classicEnumeration = new DeviceWatcherStartupGate();
         var bleEnumeration = new DeviceWatcherStartupGate();
-        DeviceWatcher classic;
-        DeviceWatcher ble;
 
         try
         {
-            classic = DeviceInformation.CreateWatcher(
-                BluetoothDevice.GetDeviceSelectorFromPairingState(true),
-                RequestedProperties);
-            ble = DeviceInformation.CreateWatcher(
-                BluetoothLEDevice.GetDeviceSelectorFromPairingState(true),
-                RequestedProperties);
-
-            classic.Added += (_, device) => HandleAdded(device, BluetoothTransport.Classic);
-            classic.Updated += (_, update) => HandleUpdated(update, BluetoothTransport.Classic);
-            classic.Removed += (_, update) => HandleRemoved(update.Id, BluetoothTransport.Classic);
-            classic.EnumerationCompleted += (_, _) => HandleEnumerationCompleted("classic", classic, classicEnumeration);
-            classic.Stopped += (_, _) => HandleStopped("classic", classic, classicEnumeration, generation);
-
-            ble.Added += (_, device) => HandleAdded(device, BluetoothTransport.LowEnergy);
-            ble.Updated += (_, update) => HandleUpdated(update, BluetoothTransport.LowEnergy);
-            ble.Removed += (_, update) => HandleRemoved(update.Id, BluetoothTransport.LowEnergy);
-            ble.EnumerationCompleted += (_, _) => HandleEnumerationCompleted("ble", ble, bleEnumeration);
-            ble.Stopped += (_, _) => HandleStopped("ble", ble, bleEnumeration, generation);
+            var classic = createWatcher(BluetoothTransport.Classic);
+            var ble = createWatcher(BluetoothTransport.LowEnergy);
+            Attach(classic, "classic", BluetoothTransport.Classic, classicEnumeration, generation);
+            Attach(ble, "ble", BluetoothTransport.LowEnergy, bleEnumeration, generation);
 
             logger.Info("Bluetooth.DeviceWatchers.Starting", new Dictionary<string, object?>
             {
@@ -273,54 +274,113 @@ public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisp
         }
     }
 
-    private void HandleAdded(DeviceInformation device, BluetoothTransport transport)
+    private void Attach(
+        IBluetoothEndpointWatcher watcher,
+        string name,
+        BluetoothTransport transport,
+        DeviceWatcherStartupGate enumeration,
+        long generation)
+    {
+        var enumerated = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        watcher.Added += (id, read) =>
+        {
+            lock (sync)
+            {
+                enumerated.Add(id);
+            }
+
+            HandleAdded(id, read, transport, afterEnumeration: enumeration.Completion.IsCompleted);
+        };
+        watcher.Updated += (id, apply) => HandleUpdated(id, apply, transport);
+        watcher.Removed += id => HandleRemoved(id, transport);
+        watcher.EnumerationCompleted += () =>
+        {
+            RemoveMissingEndpoints(enumerated, transport, generation);
+            HandleEnumerationCompleted(name, watcher, enumeration);
+        };
+        watcher.Stopped += () => HandleStopped(name, watcher, enumeration, generation);
+    }
+
+    // A device unpaired while the watchers were down never raises Removed on the new ones: whatever a
+    // complete enumeration did not report is gone.
+    private void RemoveMissingEndpoints(HashSet<string> enumerated, BluetoothTransport transport, long generation)
+    {
+        string[] missing;
+        lock (sync)
+        {
+            if (generation != startupGeneration)
+            {
+                return;
+            }
+
+            missing = endpointObservations.Values
+                .Where(observation => observation.Transport == transport && !enumerated.Contains(observation.Id))
+                .Select(observation => observation.Id)
+                .ToArray();
+        }
+
+        foreach (var endpointId in missing)
+        {
+            HandleRemoved(endpointId, transport);
+        }
+    }
+
+    private void HandleAdded(
+        string endpointId,
+        Func<BluetoothDeviceObservation> read,
+        BluetoothTransport transport,
+        bool afterEnumeration)
     {
         try
         {
-            var observation = WindowsBluetoothDeviceObservationFactory.FromDeviceInformation(device, transport);
-            ApplyObservation(observation);
+            var observation = read();
+            // An endpoint that shows up connected after the enumeration has just connected; one found
+            // by the enumeration may have been connected for hours.
+            ApplyObservation(afterEnumeration && observation.IsConnected == true
+                ? observation with { ConnectedAt = DateTimeOffset.UtcNow }
+                : observation);
         }
         catch (Exception exception)
         {
             logger.Error("Bluetooth.Device.AddFailed", exception, new Dictionary<string, object?>
             {
-                ["deviceId"] = device.Id,
-                ["name"] = device.Name,
+                ["deviceId"] = endpointId,
                 ["transport"] = transport.ToString(),
             });
         }
     }
 
-    private void HandleUpdated(DeviceInformationUpdate update, BluetoothTransport transport)
+    private void HandleUpdated(
+        string endpointId,
+        Func<BluetoothDeviceObservation, BluetoothDeviceObservation> apply,
+        BluetoothTransport transport)
     {
         try
         {
             BluetoothDeviceObservation? previous;
             lock (sync)
             {
-                endpointObservations.TryGetValue(EndpointKey(update.Id, transport), out previous);
+                endpointObservations.TryGetValue(EndpointKey(endpointId, transport), out previous);
             }
 
             if (previous is null)
             {
-                // A observacao e imutavel: o log fica fora do lock para nao segurar a secao
-                // critica durante a escrita em disco.
                 logger.Info("Bluetooth.Device.UpdateIgnored", new Dictionary<string, object?>
                 {
-                    ["deviceId"] = update.Id,
+                    ["deviceId"] = endpointId,
                     ["transport"] = transport.ToString(),
                     ["reason"] = "Update arrived before Added or after Removed",
                 });
                 return;
             }
 
-            ApplyObservation(WindowsBluetoothDeviceObservationFactory.FromUpdate(previous, update));
+            ApplyObservation(apply(previous));
         }
         catch (Exception exception)
         {
             logger.Error("Bluetooth.Device.UpdateFailed", exception, new Dictionary<string, object?>
             {
-                ["deviceId"] = update.Id,
+                ["deviceId"] = endpointId,
                 ["transport"] = transport.ToString(),
             });
         }
@@ -358,10 +418,15 @@ public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisp
 
     private void ApplyObservation(BluetoothDeviceObservation observation)
     {
-        ObservationApplication applied;
+        ObservationApplication? applied;
         lock (sync)
         {
             applied = ApplyObservationLocked(observation);
+        }
+
+        if (applied is null)
+        {
+            return;
         }
 
         if (applied.LogicalKeyChanged)
@@ -389,15 +454,28 @@ public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisp
         BluetoothDeviceModel? OldGroupAfter,
         bool LogicalKeyChanged);
 
-    // Must be called with `sync` held.
-    private ObservationApplication ApplyObservationLocked(BluetoothDeviceObservation observation)
+    // Must be called with `sync` held. Null when the observation repeats what is already known: Windows
+    // raises updates for properties this app does not read, and each published change costs log lines
+    // and a list refresh.
+    private ObservationApplication? ApplyObservationLocked(BluetoothDeviceObservation observation)
     {
         var endpointKey = EndpointKey(observation.Id, observation.Transport);
         var hadEndpointBinding = endpointLogicalKeys.ContainsKey(endpointKey);
         endpointObservations.TryGetValue(endpointKey, out var previous);
         var effective = previous is null
             ? observation
-            : RetainPreviousIdentityIfIncomplete(previous, observation);
+            : RetainPreviousIdentityIfIncomplete(previous, observation) with
+            {
+                ConnectedAt = observation.IsConnected != true ? null
+                    : previous.IsConnected == true ? previous.ConnectedAt
+                    : DateTimeOffset.UtcNow,
+            };
+        if (previous is not null && IsSameObservation(previous, effective))
+        {
+            endpointObservations[endpointKey] = effective;
+            return null;
+        }
+
         var oldLogicalKey = previous is null ? null : LogicalKey(previous);
 
         BluetoothDeviceModel? before;
@@ -433,6 +511,19 @@ public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisp
         return new ObservationApplication(effective, oldLogicalKey, newLogicalKey, before, after, oldGroupAfter, logicalKeyChanged);
     }
 
+    private static bool IsSameObservation(BluetoothDeviceObservation previous, BluetoothDeviceObservation current) =>
+        // Record equality compares lists by reference, so they are compared apart.
+        previous with
+        {
+            ObservedAt = current.ObservedAt,
+            Categories = current.Categories,
+            Services = current.Services,
+            Profiles = current.Profiles,
+        } == current
+        && previous.Categories.SequenceEqual(current.Categories)
+        && previous.Services.SequenceEqual(current.Services)
+        && previous.Profiles.SequenceEqual(current.Profiles);
+
     private static bool IsIdentityConflict(
         BluetoothDeviceObservation previous,
         BluetoothDeviceObservation current) =>
@@ -455,7 +546,6 @@ public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisp
             ["containerId"] = effective.ContainerId,
             ["manufacturer"] = effective.Manufacturer,
             ["model"] = effective.Model,
-            ["rssi"] = effective.Rssi,
             ["category"] = effective.Category.ToString(),
             ["categories"] = effective.Categories,
             ["capabilities"] = effective.Capabilities.ToString(),
@@ -716,7 +806,6 @@ public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisp
         var preferredItems = items
             .OrderByDescending(item => item.IsConnected == true)
             .ThenByDescending(item => item.IsPresent == true)
-            .ThenByDescending(item => item.ObservedAt)
             .ThenBy(item => item.Transport)
             .ThenBy(item => item.Id, StringComparer.OrdinalIgnoreCase)
             .ToArray();
@@ -777,6 +866,7 @@ public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisp
                     IsConnected = item.IsConnected,
                     IsPresent = item.IsPresent,
                     ObservedAt = item.ObservedAt,
+                    ConnectedAt = item.ConnectedAt,
                 })
                 .ToArray(),
             Services = items.SelectMany(item => item.Services).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(value => value).ToArray(),
@@ -785,7 +875,7 @@ public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisp
         };
     }
 
-    private void HandleEnumerationCompleted(string transport, DeviceWatcher watcher, DeviceWatcherStartupGate gate)
+    private void HandleEnumerationCompleted(string transport, IBluetoothEndpointWatcher watcher, DeviceWatcherStartupGate gate)
     {
         logger.Info("Bluetooth.DeviceWatcher.EnumerationCompleted", new Dictionary<string, object?>
         {
@@ -797,7 +887,7 @@ public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisp
 
     private void HandleStopped(
         string transport,
-        DeviceWatcher watcher,
+        IBluetoothEndpointWatcher watcher,
         DeviceWatcherStartupGate gate,
         long generation)
     {
@@ -811,26 +901,27 @@ public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisp
         // A watcher that stops without reporting enumeration completed would otherwise leave callers
         // waiting forever. Resolve the wait: our own shutdown releases it, any other stop fails it so a
         // partial device list is never returned as a complete snapshot.
-        var kind = disposed ? DeviceWatcherStopKind.Shutdown : DeviceWatcherStopKind.Premature;
-        if (!gate.TryReportStop(kind))
+        bool shuttingDown;
+        lock (sync)
         {
-            return;
+            shuttingDown = disposed;
         }
 
-        if (kind == DeviceWatcherStopKind.Premature)
-        {
-            ResetStartTask(generation);
-        }
+        gate.TryReportStop(shuttingDown ? DeviceWatcherStopKind.Shutdown : DeviceWatcherStopKind.Premature);
+        // The wait may already be resolved: a Bluetooth service restart or an adapter reset stops the
+        // watchers long after the enumeration, and the inventory would freeze without a restart.
+        ResetStartTask(generation);
     }
 
-    // Drops the memoized startup task after a premature watcher stop or a failed attempt, so the next
-    // refresh retries from scratch instead of re-awaiting the same dead task forever. Only the attempt
-    // that owns the stop or failure may clear it, and any watcher of that attempt that is still running
-    // has to be stopped first so the retry cannot leave an orphaned watcher publishing observations
-    // beside the new one.
+    // Drops the memoized startup task after a watcher stopped on its own or an attempt failed, so the
+    // next refresh or subscription starts from scratch instead of trusting dead watchers. Only the
+    // attempt that owns the stop or failure may clear it, and any watcher of that attempt that is still
+    // running has to be stopped first so the retry cannot leave an orphaned watcher publishing
+    // observations beside the new one.
     private void ResetStartTask(long generation)
     {
-        DeviceWatcher?[] watchers;
+        IBluetoothEndpointWatcher?[] watchers;
+        CancellationTokenSource stopped;
         lock (sync)
         {
             if (disposed || generation != startupGeneration)
@@ -839,6 +930,7 @@ public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisp
             }
 
             startTask = null;
+            stopped = watchersStopped;
             watchers = [classicWatcher, bleWatcher];
             classicWatcher = null;
             bleWatcher = null;
@@ -864,5 +956,7 @@ public sealed class BluetoothDeviceManager : IBluetoothDeviceService, IAsyncDisp
                 });
             }
         }
+
+        stopped.Cancel();
     }
 }

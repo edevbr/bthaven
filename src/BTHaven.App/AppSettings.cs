@@ -1,5 +1,6 @@
 using BTHaven.Core.Devices;
 using BTHaven.Core.Settings;
+using BTHaven.Windows.Diagnostics;
 using Windows.Storage;
 
 namespace BTHaven_App;
@@ -49,6 +50,21 @@ internal static class AppSettings
     public static BluetoothDevicePreferenceBook ReadDevicePreferences() =>
         BluetoothDevicePreferenceBook.Parse(ReadString(DevicePreferencesKey));
 
-    public static void WriteDevicePreferences(BluetoothDevicePreferenceBook preferences) =>
-        WriteString(DevicePreferencesKey, preferences.Serialize());
+    /// <summary>Devolve false quando o Windows recusa a gravacao; a falha nunca derruba o clique que a pediu.</summary>
+    public static bool WriteDevicePreferences(BluetoothDevicePreferenceBook preferences)
+    {
+        try
+        {
+            WriteString(DevicePreferencesKey, preferences.Serialize());
+            return true;
+        }
+        catch (Exception exception)
+        {
+            TraceDiagnosticLogger.Instance.Error("App.Settings.WriteFailed", exception, new Dictionary<string, object?>
+            {
+                ["setting"] = DevicePreferencesKey,
+            });
+            return false;
+        }
+    }
 }

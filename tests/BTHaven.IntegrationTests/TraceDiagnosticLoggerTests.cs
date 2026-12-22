@@ -13,7 +13,7 @@ public sealed class TraceDiagnosticLoggerTests
         Directory.CreateDirectory(directory);
         try
         {
-            var logger = new TraceDiagnosticLogger(directory);
+            using var logger = new TraceDiagnosticLogger(directory, verbose: true);
             logger.Trace("Test.Trace", new Dictionary<string, object?> { ["value"] = 1 });
             logger.Debug("Test.Debug");
             logger.Info("Test.Info", new Dictionary<string, object?> { ["deviceId"] = "secret-device-id" });
@@ -54,7 +54,7 @@ public sealed class TraceDiagnosticLoggerTests
         Directory.CreateDirectory(directory);
         try
         {
-            var logger = new TraceDiagnosticLogger(directory);
+            using var logger = new TraceDiagnosticLogger(directory);
             DiagnosticLogEntry? published = null;
             logger.EntryPublished += (_, entry) => published = entry;
 
@@ -96,7 +96,7 @@ public sealed class TraceDiagnosticLoggerTests
         const string deviceName = "Living Room Headset";
         try
         {
-            var logger = new TraceDiagnosticLogger(directory);
+            using var logger = new TraceDiagnosticLogger(directory);
             var exception = new InvalidOperationException($"deviceId={deviceId}; name={deviceName}");
 
             logger.Error("Test.SensitiveError", exception);
@@ -125,7 +125,7 @@ public sealed class TraceDiagnosticLoggerTests
         const string serviceUuid = "0000180f-0000-1000-8000-00805f9b34fb";
         try
         {
-            var logger = new TraceDiagnosticLogger(directory);
+            using var logger = new TraceDiagnosticLogger(directory);
             logger.Info("Test.Pseudonyms", new Dictionary<string, object?>
             {
                 ["deviceId"] = deviceId,
@@ -176,7 +176,8 @@ public sealed class TraceDiagnosticLoggerTests
         const string identity = "private-corrupted-record";
         try
         {
-            var logger = new TraceDiagnosticLogger(directory);
+            using var logger = new TraceDiagnosticLogger(directory);
+            logger.Flush();
             File.AppendAllLines(logger.CurrentLogPath!, [identity, $"\"{identity}\"", $"[\"{identity}\"]"]);
 
             var lines = logger.ReadRecent(redactSensitive: true);
@@ -211,18 +212,20 @@ public sealed class TraceDiagnosticLoggerTests
                 File.SetLastWriteTimeUtc(older, DateTime.UtcNow.AddHours(-index - 1));
             }
 
-            var logger = new TraceDiagnosticLogger(directory);
+            using var logger = new TraceDiagnosticLogger(directory);
             logger.Info("Test.FirstWrite");
+            logger.Flush();
 
             Assert.Equal(40, LogFiles(directory).Length);
 
-            // A file that appears between rollovers survives, because retention no longer runs on
-            // every single write.
+            // A file that appears between rollovers survives, because retention does not run on
+            // every write.
             var lateArrival = Path.Combine(directory, "bthaven-late.jsonl");
             File.WriteAllText(lateArrival, "{}\n");
             File.SetLastWriteTimeUtc(lateArrival, DateTime.UtcNow.AddHours(-50));
 
             logger.Info("Test.SecondWrite");
+            logger.Flush();
 
             Assert.True(File.Exists(lateArrival));
 
@@ -232,6 +235,7 @@ public sealed class TraceDiagnosticLoggerTests
             File.WriteAllBytes(current!, new byte[10 * 1024 * 1024]);
 
             logger.Info("Test.ThirdWrite");
+            logger.Flush();
 
             Assert.False(File.Exists(lateArrival));
             Assert.Equal(40, LogFiles(directory).Length);
@@ -256,7 +260,8 @@ public sealed class TraceDiagnosticLoggerTests
             // rollovers -01/-02 e o fallback com hora (-HHmmssfff) vem depois. Ordenar os
             // caminhos como texto colocaria "-01" antes do base ('-' < '.') e a janela "mais
             // recente" devolveria o comeco do dia.
-            var logger = new TraceDiagnosticLogger(directory);
+            using var logger = new TraceDiagnosticLogger(directory);
+            logger.Flush();
             WriteSynthetic(directory, $"bthaven-{yesterday}.jsonl", "yesterday-1", "yesterday-2");
             WriteSynthetic(directory, $"bthaven-{today}.jsonl", "base-1", "base-2");
             WriteSynthetic(directory, $"bthaven-{today}-01.jsonl", "rollover-1", "rollover-2");
@@ -303,14 +308,17 @@ public sealed class TraceDiagnosticLoggerTests
         Directory.CreateDirectory(directory);
         try
         {
-            var logger = new TraceDiagnosticLogger(directory);
+            using var logger = new TraceDiagnosticLogger(directory);
             using var otherInstance = new GateHolder(directory);
             Exception? failure;
             try
             {
                 Assert.True(otherInstance.Held(TimeSpan.FromSeconds(10)), "the other instance never took the gate");
 
-                var write = Task.Run(() => logger.Info("Test.GatedWrite"));
+                // Only the write to the file waits for the gate, never the caller that logs.
+                await Task.Run(() => logger.Info("Test.GatedWrite")).WaitAsync(TimeSpan.FromSeconds(2));
+
+                var write = Task.Run(logger.Flush);
                 var finished = await Task.WhenAny(write, Task.Delay(TimeSpan.FromMilliseconds(250)));
                 Assert.NotSame(write, finished);
                 otherInstance.Release();
@@ -333,13 +341,14 @@ public sealed class TraceDiagnosticLoggerTests
 
     [Fact]
     [Trait("Category", "Integration")]
-    public async Task A_write_whose_gate_cannot_be_acquired_never_touches_the_shared_file()
+    public void Events_logged_without_the_gate_leave_the_shared_file_alone_until_it_is_free()
     {
         var directory = Path.Combine(Path.GetTempPath(), "bthaven-logger-tests", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         try
         {
-            var logger = new TraceDiagnosticLogger(directory) { FileGateTimeout = TimeSpan.FromMilliseconds(100) };
+            using var logger = new TraceDiagnosticLogger(directory) { FileGateTimeout = TimeSpan.FromMilliseconds(100) };
+            logger.Flush();
             using var otherInstance = new GateHolder(directory);
             Exception? failure;
             try
@@ -348,8 +357,10 @@ public sealed class TraceDiagnosticLoggerTests
 
                 // O gate fica tomado ate o timeout: em vez de anexar e podar o arquivo diario
                 // compartilhado sem a posse do mutex (a colisao entre instancias que o gate
-                // existe para evitar), a linha sai apenas no Trace.
-                logger.Info("Test.SkippedWrite");
+                // existe para evitar), a linha espera na fila.
+                logger.Info("Test.HeldWrite");
+                logger.Flush();
+                Assert.DoesNotContain("Test.HeldWrite", ReadRaw(directory), StringComparison.Ordinal);
             }
             finally
             {
@@ -357,11 +368,7 @@ public sealed class TraceDiagnosticLoggerTests
             }
 
             Assert.Null(failure);
-            Assert.DoesNotContain(logger.ReadRecent(maxLines: 50), line => line.Contains("Test.SkippedWrite", StringComparison.Ordinal));
-
-            // Com o gate livre a escrita duravel volta ao arquivo.
-            logger.Info("Test.AfterGateReleased");
-            Assert.Contains(logger.ReadRecent(maxLines: 50), line => line.Contains("Test.AfterGateReleased", StringComparison.Ordinal));
+            Assert.Contains(logger.ReadRecent(maxLines: 50), line => line.Contains("Test.HeldWrite", StringComparison.Ordinal));
         }
         finally
         {
@@ -371,17 +378,80 @@ public sealed class TraceDiagnosticLoggerTests
 
     [Fact]
     [Trait("Category", "Integration")]
+    public void Errors_and_dispose_put_every_earlier_event_in_the_file_before_returning()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "bthaven-logger-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            using var logger = new TraceDiagnosticLogger(directory);
+            logger.Info("Test.BeforeError");
+            logger.Error("Test.Error", new InvalidOperationException("boom"));
+
+            var afterError = ReadRaw(directory);
+            Assert.Contains("Test.BeforeError", afterError, StringComparison.Ordinal);
+            Assert.Contains("Test.Error", afterError, StringComparison.Ordinal);
+
+            logger.Info("Test.BeforeDispose");
+            logger.Dispose();
+            Assert.Contains("Test.BeforeDispose", ReadRaw(directory), StringComparison.Ordinal);
+
+            // Shutdown code may still log after the logger was disposed.
+            logger.Info("Test.AfterDispose");
+            Assert.Contains("Test.AfterDispose", ReadRaw(directory), StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task Events_reach_the_file_in_the_background_and_debug_ones_only_when_verbose()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "bthaven-logger-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            using var logger = new TraceDiagnosticLogger(directory);
+            logger.Debug("Test.Debug");
+            logger.Info("Test.Background");
+
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (!ReadRaw(directory).Contains("Test.Background", StringComparison.Ordinal))
+            {
+                await Task.Delay(25, deadline.Token);
+            }
+
+            Assert.DoesNotContain("Test.Debug", ReadRaw(directory), StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    // Reads the files without going through the logger, whose reads write the queue first.
+    private static string ReadRaw(string directory) =>
+        string.Concat(LogFiles(directory).Select(path =>
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            return reader.ReadToEnd();
+        }));
+
+    [Fact]
+    [Trait("Category", "Integration")]
     public async Task Two_instances_sharing_a_log_directory_keep_every_line_whole()
     {
         var directory = Path.Combine(Path.GetTempPath(), "bthaven-logger-tests", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         try
         {
-            var instances = new[]
-            {
-                new TraceDiagnosticLogger(directory),
-                new TraceDiagnosticLogger(directory),
-            };
+            using var first = new TraceDiagnosticLogger(directory);
+            using var second = new TraceDiagnosticLogger(directory);
+            var instances = new[] { first, second };
             var writers = Enumerable.Range(0, 2)
                 .Select(writer => Task.Run(() =>
                 {
@@ -393,7 +463,8 @@ public sealed class TraceDiagnosticLoggerTests
                 .ToArray();
             await Task.WhenAll(writers);
 
-            var lines = instances[0].ReadRecent(maxLines: 200);
+            second.Flush();
+            var lines = first.ReadRecent(maxLines: 200);
             var written = lines.Where(line => line.Contains("Test.Writer", StringComparison.Ordinal)).ToArray();
             Assert.Equal(50, written.Length);
             foreach (var line in written)
@@ -441,7 +512,7 @@ public sealed class TraceDiagnosticLoggerTests
         Directory.CreateDirectory(directory);
         try
         {
-            var logger = new TraceDiagnosticLogger(directory);
+            using var logger = new TraceDiagnosticLogger(directory);
 
             Assert.Equal(40, logger.RetentionFileLimit);
             Assert.True(logger.TrySaveRetentionFileLimit(20));
@@ -476,8 +547,10 @@ public sealed class TraceDiagnosticLoggerTests
         Directory.CreateDirectory(directory);
         try
         {
-            var first = new TraceDiagnosticLogger(directory);
-            var second = new TraceDiagnosticLogger(directory);
+            using var first = new TraceDiagnosticLogger(directory);
+            using var second = new TraceDiagnosticLogger(directory);
+            first.Flush();
+            second.Flush();
             Assert.True(first.TrySaveRetentionFileLimit(10));
 
             // A segunda instancia ja estava em execucao: o limite novo chega a ela pela leitura do
@@ -520,7 +593,7 @@ public sealed class TraceDiagnosticLoggerTests
         Directory.CreateDirectory(directory);
         try
         {
-            var logger = new TraceDiagnosticLogger(directory);
+            using var logger = new TraceDiagnosticLogger(directory);
             Assert.True(logger.TrySaveRetentionFileLimit(20));
             Assert.Equal(20, logger.RetentionFileLimit);
 
@@ -622,11 +695,13 @@ public sealed class TraceDiagnosticLoggerTests
                 File.SetLastWriteTimeUtc(path, new DateTime(2001, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddDays(index));
             }
 
-            var logger = new TraceDiagnosticLogger(directory);
+            using var logger = new TraceDiagnosticLogger(directory);
             for (var index = 0; index < 20; index++)
             {
                 logger.Info("Test.Prune", new Dictionary<string, object?> { ["index"] = index });
             }
+
+            logger.Flush();
 
             Assert.Equal(40, LogFiles(directory).Length);
             Assert.Equal(20, logger.ReadRecent(1000).Count(line => line.Contains("Test.Prune", StringComparison.Ordinal)));
@@ -653,7 +728,7 @@ public sealed class TraceDiagnosticLoggerTests
             File.WriteAllLines(Path.Combine(directory, "bthaven-20260102.jsonl"), ["b1", "   ", "b2"]);
             File.WriteAllLines(Path.Combine(directory, "bthaven-20260103.jsonl"), ["c1", "c2", ""]);
             // The constructor appends Logging.SessionStarted to today's file, which sorts after the seeded ones.
-            var logger = new TraceDiagnosticLogger(directory);
+            using var logger = new TraceDiagnosticLogger(directory);
 
             var lines = logger.ReadRecent(maxLines);
 

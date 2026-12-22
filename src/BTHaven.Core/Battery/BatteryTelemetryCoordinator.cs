@@ -34,6 +34,8 @@ public sealed class BatteryTelemetryCoordinator
     private readonly SemaphoreSlim concurrency;
     private readonly Dictionary<string, BatteryTelemetryEntry> entries =
         new(StringComparer.OrdinalIgnoreCase);
+    // Newest query of each device, so a newer one (or an invalidation) can cancel it.
+    private readonly Dictionary<string, RefreshWork> inFlight = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, long> generations =
         new(StringComparer.OrdinalIgnoreCase);
 
@@ -73,7 +75,7 @@ public sealed class BatteryTelemetryCoordinator
         cancellationToken.ThrowIfCancellationRequested();
 
         var orderedDevices = devices
-            // Querying a disconnected device (GATT Uncached) makes Windows open an LE connection to it.
+            // Querying a disconnected device can make Windows open a connection to it.
             .Where(device => device.IsPresent && device.IsConnected)
             .OrderByDescending(device => SameId(device.Id, priorityDeviceId))
             .ThenBy(device => device.Name, StringComparer.OrdinalIgnoreCase)
@@ -124,6 +126,19 @@ public sealed class BatteryTelemetryCoordinator
 
             throw;
         }
+        finally
+        {
+            lock (gate)
+            {
+                foreach (var item in work)
+                {
+                    if (inFlight.TryGetValue(item.Device.Id, out var current) && ReferenceEquals(current, item))
+                    {
+                        inFlight.Remove(item.Device.Id);
+                    }
+                }
+            }
+        }
     }
 
     public void Prune(IReadOnlySet<string> validDeviceIds)
@@ -136,6 +151,7 @@ public sealed class BatteryTelemetryCoordinator
             foreach (var deviceId in entries.Keys.Where(id => !validIds.Contains(id)).ToArray())
             {
                 entries.Remove(deviceId);
+                CancelInFlightLocked(deviceId);
                 // Keep the generation tombstone so a re-added ID cannot accept pre-prune work.
             }
         }
@@ -148,6 +164,7 @@ public sealed class BatteryTelemetryCoordinator
 
         lock (gate)
         {
+            CancelInFlightLocked(deviceId);
             generations[deviceId] = generations.GetValueOrDefault(deviceId) + 1;
             if (entries.TryGetValue(deviceId, out var current))
             {
@@ -204,25 +221,38 @@ public sealed class BatteryTelemetryCoordinator
                     : previous;
 
                 entries[device.Id] = loading;
+                CancelInFlightLocked(device.Id);
                 work[index] = new RefreshWork(device, generation, loading, rollback);
+                inFlight[device.Id] = work[index];
             }
         }
 
         return work;
     }
 
+    // Must be called with `gate` held. CancelAsync runs the callbacks on the thread pool, so neither
+    // the lock nor the caller (the UI thread) executes them.
+    private void CancelInFlightLocked(string deviceId)
+    {
+        if (inFlight.Remove(deviceId, out var superseded))
+        {
+            _ = superseded.Superseded.CancelAsync();
+        }
+    }
+
     private async Task QueryAsync(RefreshWork work, CancellationToken cancellationToken)
     {
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, work.Superseded.Token);
         var acquired = false;
         try
         {
-            await concurrency.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await concurrency.WaitAsync(linked.Token).ConfigureAwait(false);
             acquired = true;
 
             BatteryState state;
             try
             {
-                state = await service.GetBatteryAsync(work.Device, cancellationToken).ConfigureAwait(false);
+                state = await service.GetBatteryAsync(work.Device, linked.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -243,6 +273,11 @@ public sealed class BatteryTelemetryCoordinator
             {
                 Publish(work, BatteryTelemetryStatus.Unavailable, current: null);
             }
+        }
+        catch (OperationCanceledException) when (
+            work.Superseded.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            // A newer generation owns the entry; this refresh carries on with its other devices.
         }
         catch (OperationCanceledException)
         {
@@ -334,5 +369,8 @@ public sealed class BatteryTelemetryCoordinator
         BluetoothDeviceModel Device,
         long Generation,
         BatteryTelemetryEntry Loading,
-        BatteryTelemetryEntry Rollback);
+        BatteryTelemetryEntry Rollback)
+    {
+        public CancellationTokenSource Superseded { get; } = new();
+    }
 }

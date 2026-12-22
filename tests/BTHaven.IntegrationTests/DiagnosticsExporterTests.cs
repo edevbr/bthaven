@@ -69,10 +69,11 @@ public sealed class DiagnosticsExporterTests
         Directory.CreateDirectory(root);
         try
         {
+            using var logger = new TraceDiagnosticLogger(logDirectory);
             var exporter = new DiagnosticsExporter(
                 new StubDeviceService(),
                 new StubEndpointService(),
-                new TraceDiagnosticLogger(logDirectory),
+                logger,
                 outputDirectory: exportDirectory);
 
             var paths = await Task.WhenAll(exporter.ExportAsync(), exporter.ExportAsync());
@@ -105,7 +106,7 @@ public sealed class DiagnosticsExporterTests
         const string deviceName = "Kitchen Speaker";
         try
         {
-            var logger = new TraceDiagnosticLogger(logDirectory);
+            using var logger = new TraceDiagnosticLogger(logDirectory);
             logger.Error("Test.SensitiveError", new InvalidOperationException($"deviceId={deviceId}; name={deviceName}"));
             var exporter = new DiagnosticsExporter(
                 new StubDeviceService(),
@@ -161,7 +162,7 @@ public sealed class DiagnosticsExporterTests
         };
         try
         {
-            var logger = new TraceDiagnosticLogger(logDirectory);
+            using var logger = new TraceDiagnosticLogger(logDirectory);
             logger.Info("Test.SensitiveEndpointFields", new Dictionary<string, object?>
             {
                 ["id"] = rawValues[0],
@@ -238,6 +239,7 @@ public sealed class DiagnosticsExporterTests
             Id = "device-sentinel",
             Name = "Phone",
             Transport = BluetoothTransport.LowEnergy,
+            IsConnected = true,
             Endpoints =
             [
                 new BluetoothEndpointReference
@@ -368,6 +370,7 @@ public sealed class DiagnosticsExporterTests
             Name = "Private Phone Name",
             ContainerId = "private-container-identity",
             Transport = BluetoothTransport.LowEnergy,
+            IsConnected = true,
         };
         const string endpointId = "private-endpoint-identity";
         var snapshot = new BluetoothDeviceInspectionSnapshot
@@ -391,7 +394,7 @@ public sealed class DiagnosticsExporterTests
         };
         try
         {
-            var logger = new TraceDiagnosticLogger(Path.Combine(root, "logs"));
+            using var logger = new TraceDiagnosticLogger(Path.Combine(root, "logs"));
             logger.Info("Test.Identity", new Dictionary<string, object?>
             {
                 ["deviceId"] = device.Id,
@@ -464,6 +467,7 @@ public sealed class DiagnosticsExporterTests
             ContainerId = "private-container-identity",
             Transport = BluetoothTransport.LowEnergy,
             Category = BluetoothDeviceCategory.Smartphone,
+            IsConnected = true,
             Battery = new BTHaven.Core.Battery.BatteryState
             {
                 Percentage = 70,
@@ -473,7 +477,7 @@ public sealed class DiagnosticsExporterTests
         };
         try
         {
-            var logger = new TraceDiagnosticLogger(Path.Combine(root, "logs"));
+            using var logger = new TraceDiagnosticLogger(Path.Combine(root, "logs"));
             logger.Info("Test.Manifest", new Dictionary<string, object?>
             {
                 ["deviceId"] = device.Id,
@@ -594,7 +598,8 @@ public sealed class DiagnosticsExporterTests
         var logDirectory = Path.Combine(root, "logs");
         try
         {
-            var logger = new TraceDiagnosticLogger(logDirectory);
+            using var logger = new TraceDiagnosticLogger(logDirectory);
+            logger.Flush();
             var logPath = logger.CurrentLogPath;
             Assert.NotNull(logPath);
             // A linha de sessao + 4.998 sinteticas + o Diagnostics.ExportStarted que o exportador
@@ -717,6 +722,37 @@ public sealed class DiagnosticsExporterTests
         Assert.Equal(JsonValueKind.Null, partial.RootElement.GetProperty("transportDeviceCount").ValueKind);
     }
 
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task Export_inspects_only_connected_devices()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "bthaven-exporter-tests", Guid.NewGuid().ToString("N"));
+        BluetoothDeviceModel[] devices =
+        [
+            new() { Id = "connected", Name = "Phone", IsConnected = true },
+            new() { Id = "away", Name = "Headset", IsPaired = true, IsPresent = true },
+        ];
+        try
+        {
+            var exporter = new DiagnosticsExporter(
+                new StubDeviceService(devices),
+                new StubEndpointService(),
+                NullDiagnosticLogger.Instance,
+                new StubInspector(new BluetoothDeviceInspectionSnapshot { DeviceId = "connected", Name = "Phone" }),
+                root);
+
+            using var manifest = await ReadManifestAsync(await exporter.ExportAsync());
+
+            var completeness = manifest.RootElement.GetProperty("completeness");
+            Assert.Equal(2, completeness.GetProperty("deviceCount").GetInt32());
+            Assert.Equal(1, completeness.GetProperty("inspectionCount").GetInt32());
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static async Task<JsonDocument> ReadManifestAsync(string archivePath)
     {
         using var archive = ZipFile.OpenRead(archivePath);
@@ -732,6 +768,11 @@ public sealed class DiagnosticsExporterTests
     private sealed class StubInspector(BluetoothDeviceInspectionSnapshot snapshot) : IBluetoothDeviceInspector
     {
         public Task<BluetoothDeviceInspectionSnapshot> InspectAsync(
+            BluetoothDeviceModel device,
+            CancellationToken cancellationToken = default)
+            => throw new InvalidOperationException("An export must not call the device.");
+
+        public Task<BluetoothDeviceInspectionSnapshot> InspectPassivelyAsync(
             BluetoothDeviceModel device,
             CancellationToken cancellationToken = default)
             => Task.FromResult(snapshot);

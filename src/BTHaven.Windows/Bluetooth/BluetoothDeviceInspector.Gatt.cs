@@ -12,6 +12,7 @@ public sealed partial class BluetoothDeviceInspector
         List<BluetoothEndpointInspection> endpoints,
         List<BluetoothGattServiceInspection> gattServices,
         List<BluetoothInspectionDiagnostic> diagnostics,
+        bool passive,
         CancellationToken cancellationToken)
     {
         BluetoothLEDevice? bluetoothDevice = null;
@@ -48,6 +49,12 @@ public sealed partial class BluetoothDeviceInspector
                 Properties = observedProperties,
             });
             AddDiagnostic(diagnostics, "BluetoothLEDevice.Properties", bluetoothDevice.ConnectionStatus.ToString(), null, null, null, "BluetoothLE.Device");
+            if (passive && bluetoothDevice.ConnectionStatus != BluetoothConnectionStatus.Connected)
+            {
+                AddDiagnostic(diagnostics, "BluetoothLEDevice.GetGattServicesAsync", "SkippedNotConnected", null, null, null, "BluetoothLE.GATT");
+                return;
+            }
+
             logger.Info("Bluetooth.Gatt.DiscoveryStarted", new Dictionary<string, object?>
             {
                 ["deviceId"] = association.Id,
@@ -57,7 +64,7 @@ public sealed partial class BluetoothDeviceInspector
             GattDeviceServicesResult servicesResult;
             try
             {
-                servicesResult = await bluetoothDevice.GetGattServicesAsync(BluetoothCacheMode.Uncached);
+                servicesResult = await bluetoothDevice.GetGattServicesAsync(CacheMode(passive));
                 AddDiagnostic(diagnostics, "BluetoothLEDevice.GetGattServicesAsync", servicesResult.Status.ToString(), null, null, null, "BluetoothLE.GATT");
                 logger.Info("Bluetooth.Gatt.ServicesEnumerated", new Dictionary<string, object?>
                 {
@@ -95,7 +102,7 @@ public sealed partial class BluetoothDeviceInspector
                 var characteristics = new List<BluetoothGattCharacteristicInspection>();
                 try
                 {
-                    var characteristicsResult = await service.GetCharacteristicsAsync(BluetoothCacheMode.Uncached);
+                    var characteristicsResult = await service.GetCharacteristicsAsync(CacheMode(passive));
                     serviceStatus = characteristicsResult.Status.ToString();
                     AddDiagnostic(diagnostics, $"GATT.Service[{service.Uuid}].GetCharacteristicsAsync", serviceStatus, null, null, null, "BluetoothLE.GATT");
                     if (characteristicsResult.Status == GattCommunicationStatus.Success)
@@ -104,7 +111,7 @@ public sealed partial class BluetoothDeviceInspector
                         {
                             try
                             {
-                                characteristics.Add(await InspectCharacteristicAsync(characteristic, characteristicsResult.Status.ToString(), diagnostics, cancellationToken).ConfigureAwait(false));
+                                characteristics.Add(await InspectCharacteristicAsync(characteristic, characteristicsResult.Status.ToString(), diagnostics, passive, cancellationToken).ConfigureAwait(false));
                             }
                             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                             {
@@ -176,6 +183,7 @@ public sealed partial class BluetoothDeviceInspector
         GattCharacteristic characteristic,
         string characteristicStatus,
         List<BluetoothInspectionDiagnostic> diagnostics,
+        bool passive,
         CancellationToken cancellationToken)
     {
         var descriptors = new List<BluetoothGattDescriptorInspection>();
@@ -185,7 +193,7 @@ public sealed partial class BluetoothDeviceInspector
         string? message = null;
         try
         {
-            var descriptorResult = await characteristic.GetDescriptorsAsync(BluetoothCacheMode.Uncached);
+            var descriptorResult = await characteristic.GetDescriptorsAsync(CacheMode(passive));
             descriptorStatus = descriptorResult.Status.ToString();
             AddDiagnostic(diagnostics, $"GATT.Characteristic[{characteristic.Uuid}].GetDescriptorsAsync", descriptorStatus, null, null, null, "BluetoothLE.GATT");
             if (descriptorResult.Status == GattCommunicationStatus.Success)

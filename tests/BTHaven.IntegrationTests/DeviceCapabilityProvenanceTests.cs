@@ -113,6 +113,24 @@ public sealed class DeviceCapabilityProvenanceTests
     }
 
     [Fact]
+    public void An_update_that_only_refreshes_one_endpoint_is_not_a_connection_change()
+    {
+        var observedAt = DateTimeOffset.Parse("2026-12-01T12:00:00Z");
+        BluetoothDeviceModel Phone(DateTimeOffset classicAt, DateTimeOffset bleAt) => Device() with
+        {
+            Endpoints =
+            [
+                new BluetoothEndpointReference { Id = "classic", Transport = BluetoothTransport.Classic, IsConnected = true, IsPresent = true, ObservedAt = classicAt },
+                new BluetoothEndpointReference { Id = "ble", Transport = BluetoothTransport.LowEnergy, IsConnected = true, IsPresent = true, ObservedAt = bleAt },
+            ],
+        };
+
+        Assert.True(DeviceCapabilityProvenance.IsSame(
+            Phone(observedAt.AddSeconds(1), observedAt),
+            Phone(observedAt.AddSeconds(1), observedAt.AddSeconds(2))));
+    }
+
+    [Fact]
     public void Connection_comparison_ignores_category_and_identity()
     {
         var previous = Device();

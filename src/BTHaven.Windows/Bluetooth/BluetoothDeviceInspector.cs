@@ -73,9 +73,20 @@ public sealed partial class BluetoothDeviceInspector : IBluetoothDeviceInspector
         this.remoteVolumeService = remoteVolumeService ?? new WindowsRemoteVolumeService(this.logger);
     }
 
-    public async Task<BluetoothDeviceInspectionSnapshot> InspectAsync(
+    public Task<BluetoothDeviceInspectionSnapshot> InspectAsync(
         BluetoothDeviceModel device,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        InspectAsync(device, passive: false, cancellationToken);
+
+    public Task<BluetoothDeviceInspectionSnapshot> InspectPassivelyAsync(
+        BluetoothDeviceModel device,
+        CancellationToken cancellationToken = default) =>
+        InspectAsync(device, passive: true, cancellationToken);
+
+    private async Task<BluetoothDeviceInspectionSnapshot> InspectAsync(
+        BluetoothDeviceModel device,
+        bool passive,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(device);
         cancellationToken.ThrowIfCancellationRequested();
@@ -85,6 +96,7 @@ public sealed partial class BluetoothDeviceInspector : IBluetoothDeviceInspector
             ["name"] = device.Name,
             ["transport"] = device.Transport.ToString(),
             ["containerId"] = device.ContainerId,
+            ["passive"] = passive,
         });
 
         var diagnostics = new List<BluetoothInspectionDiagnostic>();
@@ -109,6 +121,7 @@ public sealed partial class BluetoothDeviceInspector : IBluetoothDeviceInspector
                 endpoints,
                 rfcommServices,
                 diagnostics,
+                passive,
                 cancellationToken).ConfigureAwait(false);
             if (classic is not null)
             {
@@ -128,6 +141,7 @@ public sealed partial class BluetoothDeviceInspector : IBluetoothDeviceInspector
                 endpoints,
                 gattServices,
                 diagnostics,
+                passive,
                 cancellationToken).ConfigureAwait(false);
         }
 
@@ -293,6 +307,7 @@ public sealed partial class BluetoothDeviceInspector : IBluetoothDeviceInspector
         List<BluetoothEndpointInspection> endpoints,
         List<BluetoothRfcommServiceInspection> rfcommServices,
         List<BluetoothInspectionDiagnostic> diagnostics,
+        bool passive,
         CancellationToken cancellationToken)
     {
         BluetoothDevice? bluetoothDevice = null;
@@ -337,27 +352,34 @@ public sealed partial class BluetoothDeviceInspector : IBluetoothDeviceInspector
             });
             AddDiagnostic(diagnostics, "BluetoothDevice.Properties", "Success", null, null, null, "BluetoothClassic.Device");
 
-            var rfcommResult = await bluetoothDevice.GetRfcommServicesAsync(BluetoothCacheMode.Uncached);
-            var rfcommStatus = rfcommResult.Error.ToString();
-            AddDiagnostic(diagnostics, "BluetoothDevice.GetRfcommServicesAsync", rfcommStatus, null, null, null, "BluetoothClassic.RFCOMM");
-            logger.Info("Bluetooth.Rfcomm.Enumerated", new Dictionary<string, object?>
+            if (passive && bluetoothDevice.ConnectionStatus != BluetoothConnectionStatus.Connected)
             {
-                ["deviceId"] = model.Id,
-                ["status"] = rfcommStatus,
-                ["count"] = rfcommResult.Services.Count,
-            });
-            foreach (var service in rfcommResult.Services)
+                AddDiagnostic(diagnostics, "BluetoothDevice.GetRfcommServicesAsync", "SkippedNotConnected", null, null, null, "BluetoothClassic.RFCOMM");
+            }
+            else
             {
-                using (service)
+                var rfcommResult = await bluetoothDevice.GetRfcommServicesAsync(CacheMode(passive));
+                var rfcommStatus = rfcommResult.Error.ToString();
+                AddDiagnostic(diagnostics, "BluetoothDevice.GetRfcommServicesAsync", rfcommStatus, null, null, null, "BluetoothClassic.RFCOMM");
+                logger.Info("Bluetooth.Rfcomm.Enumerated", new Dictionary<string, object?>
                 {
-                    rfcommServices.Add(new BluetoothRfcommServiceInspection
+                    ["deviceId"] = model.Id,
+                    ["status"] = rfcommStatus,
+                    ["count"] = rfcommResult.Services.Count,
+                });
+                foreach (var service in rfcommResult.Services)
+                {
+                    using (service)
                     {
-                        ServiceId = service.ServiceId.AsString(),
-                        KnownName = KnownServiceName(service.ServiceId.AsString()),
-                        DeviceId = model.Id,
-                        Status = rfcommStatus,
-                        ObservedAt = DateTimeOffset.UtcNow,
-                    });
+                        rfcommServices.Add(new BluetoothRfcommServiceInspection
+                        {
+                            ServiceId = service.ServiceId.AsString(),
+                            KnownName = KnownServiceName(service.ServiceId.AsString()),
+                            DeviceId = model.Id,
+                            Status = rfcommStatus,
+                            ObservedAt = DateTimeOffset.UtcNow,
+                        });
+                    }
                 }
             }
 
@@ -386,6 +408,9 @@ public sealed partial class BluetoothDeviceInspector : IBluetoothDeviceInspector
             bluetoothDevice?.Dispose();
         }
     }
+
+    private static BluetoothCacheMode CacheMode(bool passive) =>
+        passive ? BluetoothCacheMode.Cached : BluetoothCacheMode.Uncached;
 
     private async Task<IReadOnlyList<BluetoothBatteryObservation>> InspectBatteryAsync(
         BluetoothDeviceModel device,

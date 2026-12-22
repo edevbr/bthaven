@@ -54,15 +54,14 @@ public sealed class BluetoothDeviceModelTests
     }
 
     [Fact]
-    public void Preferred_connection_uses_present_then_newest_then_transport_and_id_ties()
+    public void Preferred_connection_uses_present_then_transport_and_id_and_ignores_the_last_update()
     {
         var observedAt = DateTimeOffset.Parse("2026-09-01T12:00:00Z");
         var device = Device(
             Endpoint("absent", BluetoothTransport.Classic, connected: false, present: false, observedAt.AddMinutes(3)),
-            Endpoint("older", BluetoothTransport.LowEnergy, connected: false, present: true, observedAt),
-            Endpoint("z-classic", BluetoothTransport.Classic, connected: false, present: true, observedAt.AddMinutes(2)),
+            Endpoint("z-classic", BluetoothTransport.Classic, connected: false, present: true, observedAt),
             Endpoint("b-ble", BluetoothTransport.LowEnergy, connected: false, present: true, observedAt.AddMinutes(2)),
-            Endpoint("a-ble", BluetoothTransport.LowEnergy, connected: false, present: true, observedAt.AddMinutes(2)));
+            Endpoint("a-ble", BluetoothTransport.LowEnergy, connected: false, present: true, observedAt.AddMinutes(1)));
 
         var selected = BluetoothEndpointSelection.SelectPreferredConnection(device);
 

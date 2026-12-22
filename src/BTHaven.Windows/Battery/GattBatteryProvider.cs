@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices.WindowsRuntime;
 using BTHaven.Core.Battery;
 using BTHaven.Core.Contracts;
 using BTHaven.Core.Devices;
@@ -5,86 +6,42 @@ using BTHaven.Windows.Diagnostics;
 using Windows.Devices.Bluetooth;
 using Windows.Devices.Bluetooth.GenericAttributeProfile;
 using Windows.Foundation;
-using Windows.Storage.Streams;
 
 namespace BTHaven.Windows.Battery;
 
-internal sealed class GattSubscriptionCleanup : IDisposable
+/// <summary>
+/// Reads the standard GATT Battery Level over a Low Energy link that is already up. It never makes
+/// Windows open one, and it stays off the radio right after a device connects, because that traffic
+/// competes with the audio connection being established at the same moment.
+/// </summary>
+public sealed class GattBatteryProvider : IBatteryProvider
 {
-    private readonly Action detachHandler;
-    private readonly Action disposeCharacteristic;
-    private readonly Action disposeService;
-    private readonly Action disposeDeviceAction;
-    private int disposed;
-
-    public GattSubscriptionCleanup(
-        Action detachHandler,
-        Action disposeCharacteristic,
-        Action disposeService,
-        Action disposeDevice)
-    {
-        this.detachHandler = detachHandler ?? throw new ArgumentNullException(nameof(detachHandler));
-        this.disposeCharacteristic = disposeCharacteristic ?? throw new ArgumentNullException(nameof(disposeCharacteristic));
-        this.disposeService = disposeService ?? throw new ArgumentNullException(nameof(disposeService));
-        this.disposeDeviceAction = disposeDevice ?? throw new ArgumentNullException(nameof(disposeDevice));
-    }
-
-    public void Dispose() => DisposeCore(includeDevice: true);
-
-    internal void DisposeWithoutDevice() => DisposeCore(includeDevice: false);
-
-    private void DisposeCore(bool includeDevice)
-    {
-        if (Interlocked.Exchange(ref disposed, 1) != 0)
-        {
-            return;
-        }
-
-        try
-        {
-            detachHandler();
-        }
-        finally
-        {
-            try
-            {
-                disposeCharacteristic();
-            }
-            finally
-            {
-                try
-                {
-                    disposeService();
-                }
-                finally
-                {
-                    if (includeDevice)
-                    {
-                        disposeDeviceAction();
-                    }
-                }
-            }
-        }
-    }
-}
-
-public sealed class GattBatteryProvider : IBatteryProvider, IAsyncDisposable
-{
-    private readonly object sync = new();
-    private readonly Dictionary<string, Subscription> subscriptions = new(StringComparer.OrdinalIgnoreCase);
-    private readonly IWindowsDiagnosticLogger logger;
-
-    public GattBatteryProvider(IWindowsDiagnosticLogger? logger = null)
-    {
-        this.logger = logger ?? NullDiagnosticLogger.Instance;
-    }
-
     /// <summary>Identificador gravado em <c>BatteryState.Source</c>; a interface o traduz para texto.</summary>
     public const string SourceName = "gatt-0x180f-0x2a19";
 
-    public string Name => SourceName;
+    internal static readonly TimeSpan ConnectionSettleDelay = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(5);
 
-    public event EventHandler<BatteryState>? BatteryChanged;
+    private readonly IWindowsDiagnosticLogger logger;
+    private readonly Func<string, BluetoothEndpointReference, CancellationToken, Task<byte?>> readLevel;
+    private readonly Func<TimeSpan, CancellationToken, Task> delay;
+
+    public GattBatteryProvider(IWindowsDiagnosticLogger? logger = null)
+        : this(logger, readLevel: null, delay: null)
+    {
+    }
+
+    internal GattBatteryProvider(
+        IWindowsDiagnosticLogger? logger,
+        Func<string, BluetoothEndpointReference, CancellationToken, Task<byte?>>? readLevel,
+        Func<TimeSpan, CancellationToken, Task>? delay)
+    {
+        this.logger = logger ?? NullDiagnosticLogger.Instance;
+        this.readLevel = readLevel ?? ReadLevelAsync;
+        this.delay = delay ?? Task.Delay;
+    }
+
+    public string Name => SourceName;
 
     public async Task<BatteryState> GetBatteryAsync(
         BluetoothDeviceModel device,
@@ -103,11 +60,7 @@ public sealed class GattBatteryProvider : IBatteryProvider, IAsyncDisposable
         var endpoint = BluetoothEndpointSelection.SelectGatt(device);
         if (endpoint is null)
         {
-            logger.Info("Battery.Gatt.Unavailable", new Dictionary<string, object?>
-            {
-                ["deviceId"] = device.Id,
-                ["reason"] = "No Low Energy endpoint reference",
-            });
+            LogUnavailable(device.Id, "No connected Low Energy endpoint");
             return BatteryState.Unavailable(Name);
         }
 
@@ -117,392 +70,189 @@ public sealed class GattBatteryProvider : IBatteryProvider, IAsyncDisposable
             ["endpointId"] = endpoint.Id,
             ["transport"] = endpoint.Transport.ToString(),
         });
-        BluetoothLEDevice? bluetoothDevice = null;
-        IReadOnlyList<GattDeviceService>? services = null;
+
+        var settle = RemainingSettleTime(device, DateTimeOffset.UtcNow);
+        if (settle > TimeSpan.Zero)
+        {
+            await delay(settle, cancellationToken).ConfigureAwait(false);
+        }
+
+        byte? level;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(ReadTimeout);
         try
         {
-            bluetoothDevice = await BluetoothLEDevice.FromIdAsync(endpoint.Id);
-            if (bluetoothDevice is null)
+            level = await readLevel(device.Id, endpoint, timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            LogUnavailable(device.Id, "The device did not answer in time");
+            return BatteryState.Unavailable(Name);
+        }
+
+        if (level is null)
+        {
+            return BatteryState.Unavailable(Name);
+        }
+
+        logger.Info("Battery.Gatt.Report", new Dictionary<string, object?>
+        {
+            ["deviceId"] = device.Id,
+            ["percentage"] = level,
+        });
+        return new BatteryState
+        {
+            Percentage = level,
+            IsCharging = null,
+            Source = Name,
+            LastUpdated = DateTimeOffset.UtcNow,
+            Confidence = BatteryConfidence.High,
+        };
+    }
+
+    // Any endpoint counts: the audio connection being protected runs over Classic, not over LE.
+    private static TimeSpan RemainingSettleTime(BluetoothDeviceModel device, DateTimeOffset now)
+    {
+        var connectedAt = device.Endpoints
+            .Where(endpoint => endpoint.IsConnected == true)
+            .Max(endpoint => endpoint.ConnectedAt);
+        var elapsed = now - connectedAt;
+        return elapsed >= TimeSpan.Zero && elapsed < ConnectionSettleDelay
+            ? ConnectionSettleDelay - elapsed.Value
+            : TimeSpan.Zero;
+    }
+
+    private async Task<byte?> ReadLevelAsync(
+        string deviceId,
+        BluetoothEndpointReference endpoint,
+        CancellationToken cancellationToken)
+    {
+        BluetoothLEDevice? bluetoothDevice = null;
+        IReadOnlyList<GattDeviceService> services = [];
+        try
+        {
+            bluetoothDevice = await RunAsync(BluetoothLEDevice.FromIdAsync(endpoint.Id), cancellationToken).ConfigureAwait(false);
+            // The link can drop between the observation and the read, and any GATT call would reopen it.
+            if (bluetoothDevice?.ConnectionStatus != BluetoothConnectionStatus.Connected)
             {
-                logger.Info("Battery.Gatt.Unavailable", new Dictionary<string, object?>
-                {
-                    ["deviceId"] = device.Id,
-                    ["endpointId"] = endpoint.Id,
-                    ["reason"] = "BluetoothLEDevice.FromIdAsync returned null",
-                });
-                return BatteryState.Unavailable(Name);
+                LogUnavailable(deviceId, bluetoothDevice is null
+                    ? "BluetoothLEDevice.FromIdAsync returned null"
+                    : "The Low Energy link is down");
+                return null;
             }
 
-            var servicesResult = await bluetoothDevice.GetGattServicesForUuidAsync(
-                GattServiceUuids.Battery,
-                BluetoothCacheMode.Uncached);
-            services = servicesResult.Services;
-            logger.Debug("Battery.Gatt.ServiceQuery", new Dictionary<string, object?>
+            services = await GetServicesAsync(deviceId, bluetoothDevice, BluetoothCacheMode.Cached, cancellationToken).ConfigureAwait(false);
+            if (services.Count == 0)
             {
-                ["deviceId"] = device.Id,
-                ["status"] = servicesResult.Status.ToString(),
-                ["count"] = services.Count,
-            });
-            if (servicesResult.Status != GattCommunicationStatus.Success || services.Count == 0)
+                services = await GetServicesAsync(deviceId, bluetoothDevice, BluetoothCacheMode.Uncached, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (services.Count == 0)
             {
-                logger.Info("Battery.Gatt.Unavailable", new Dictionary<string, object?>
-                {
-                    ["deviceId"] = device.Id,
-                    ["reason"] = "Battery Service was not returned",
-                    ["status"] = servicesResult.Status.ToString(),
-                });
-                return BatteryState.Unavailable(Name);
+                LogUnavailable(deviceId, "Battery Service was not returned");
+                return null;
             }
 
             foreach (var service in services)
             {
-                var characteristicsResult = await service.GetCharacteristicsForUuidAsync(
-                    GattCharacteristicUuids.BatteryLevel,
-                    BluetoothCacheMode.Uncached);
-                logger.Debug("Battery.Gatt.CharacteristicQuery", new Dictionary<string, object?>
+                var characteristics = await GetCharacteristicsAsync(deviceId, service, BluetoothCacheMode.Cached, cancellationToken).ConfigureAwait(false);
+                if (characteristics.Count == 0)
                 {
-                    ["deviceId"] = device.Id,
-                    ["serviceUuid"] = service.Uuid,
-                    ["status"] = characteristicsResult.Status.ToString(),
-                    ["count"] = characteristicsResult.Characteristics.Count,
-                });
-                if (characteristicsResult.Status != GattCommunicationStatus.Success)
-                {
-                    continue;
+                    characteristics = await GetCharacteristicsAsync(deviceId, service, BluetoothCacheMode.Uncached, cancellationToken).ConfigureAwait(false);
                 }
 
-                foreach (var characteristic in characteristicsResult.Characteristics)
+                foreach (var characteristic in characteristics)
                 {
-                    var readResult = await characteristic.ReadValueAsync(BluetoothCacheMode.Uncached);
+                    // Only discovery uses the cache: a cached value would be an old level shown as current.
+                    var readResult = await RunAsync(characteristic.ReadValueAsync(BluetoothCacheMode.Uncached), cancellationToken).ConfigureAwait(false);
                     logger.Debug("Battery.Gatt.ReadResult", new Dictionary<string, object?>
                     {
-                        ["deviceId"] = device.Id,
+                        ["deviceId"] = deviceId,
                         ["status"] = readResult.Status.ToString(),
                         ["valueLength"] = readResult.Value?.Length,
                     });
-                    if (readResult.Status == GattCommunicationStatus.Success && TryReadLevel(readResult.Value, out var level))
+                    if (readResult.Status == GattCommunicationStatus.Success
+                        && TryParseBatteryLevel(readResult.Value?.ToArray(), out var level))
                     {
-                        var state = CreateState(level);
-                        logger.Info("Battery.Gatt.Report", new Dictionary<string, object?>
-                        {
-                            ["deviceId"] = device.Id,
-                            ["percentage"] = state.Percentage,
-                        });
-                        return state;
+                        return level;
                     }
                 }
             }
 
-            logger.Info("Battery.Gatt.Unavailable", new Dictionary<string, object?>
-            {
-                ["deviceId"] = device.Id,
-                ["reason"] = "Battery Level characteristic did not return a usable value",
-            });
-            return BatteryState.Unavailable(Name);
+            LogUnavailable(deviceId, "Battery Level characteristic did not return a usable value");
+            return null;
         }
         finally
         {
-            if (services is not null)
+            foreach (var service in services)
             {
-                foreach (var service in services)
-                {
-                    service.Dispose();
-                }
+                service.Dispose();
             }
 
             bluetoothDevice?.Dispose();
         }
     }
 
-    public async Task<bool> SubscribeAsync(
-        BluetoothDeviceModel device,
-        Action<BatteryState>? onChanged = null,
-        CancellationToken cancellationToken = default)
+    private async Task<IReadOnlyList<GattDeviceService>> GetServicesAsync(
+        string deviceId,
+        BluetoothLEDevice bluetoothDevice,
+        BluetoothCacheMode cacheMode,
+        CancellationToken cancellationToken)
     {
-        HashSet<GattDeviceService>? unvisitedServices = null;
-        ArgumentNullException.ThrowIfNull(device);
-        cancellationToken.ThrowIfCancellationRequested();
-        logger.Debug("Battery.Gatt.SubscribeStarted", new Dictionary<string, object?>
+        var result = await RunAsync(
+            bluetoothDevice.GetGattServicesForUuidAsync(GattServiceUuids.Battery, cacheMode),
+            cancellationToken).ConfigureAwait(false);
+        logger.Debug("Battery.Gatt.ServiceQuery", new Dictionary<string, object?>
         {
-            ["deviceId"] = device.Id,
-            ["name"] = device.Name,
+            ["deviceId"] = deviceId,
+            ["cacheMode"] = cacheMode.ToString(),
+            ["status"] = result.Status.ToString(),
+            ["count"] = result.Services.Count,
         });
-        var endpoint = BluetoothEndpointSelection.SelectGatt(device);
-        if (endpoint is null)
-        {
-            logger.Info("Battery.Gatt.SubscribeUnavailable", new Dictionary<string, object?>
-            {
-                ["deviceId"] = device.Id,
-                ["reason"] = "No Low Energy endpoint reference",
-            });
-            return false;
-        }
+        return result.Status == GattCommunicationStatus.Success ? result.Services : [];
+    }
 
-        logger.Debug("Battery.Gatt.SubscribeEndpointResolved", new Dictionary<string, object?>
+    private async Task<IReadOnlyList<GattCharacteristic>> GetCharacteristicsAsync(
+        string deviceId,
+        GattDeviceService service,
+        BluetoothCacheMode cacheMode,
+        CancellationToken cancellationToken)
+    {
+        var result = await RunAsync(
+            service.GetCharacteristicsForUuidAsync(GattCharacteristicUuids.BatteryLevel, cacheMode),
+            cancellationToken).ConfigureAwait(false);
+        logger.Debug("Battery.Gatt.CharacteristicQuery", new Dictionary<string, object?>
         {
-            ["deviceId"] = device.Id,
-            ["endpointId"] = endpoint.Id,
-            ["transport"] = endpoint.Transport.ToString(),
+            ["deviceId"] = deviceId,
+            ["serviceUuid"] = service.Uuid,
+            ["cacheMode"] = cacheMode.ToString(),
+            ["status"] = result.Status.ToString(),
+            ["count"] = result.Characteristics.Count,
         });
-        var bluetoothDevice = await BluetoothLEDevice.FromIdAsync(endpoint.Id);
-        if (bluetoothDevice is null)
-        {
-            logger.Info("Battery.Gatt.SubscribeUnavailable", new Dictionary<string, object?>
-            {
-                ["deviceId"] = device.Id,
-                ["endpointId"] = endpoint.Id,
-                ["reason"] = "BluetoothLEDevice.FromIdAsync returned null",
-            });
-            return false;
-        }
-
-        Subscription? createdSubscription = null;
-        try
-        {
-            var servicesResult = await bluetoothDevice.GetGattServicesForUuidAsync(
-                GattServiceUuids.Battery,
-                BluetoothCacheMode.Uncached);
-            logger.Debug("Battery.Gatt.Subscribe.ServiceQuery", new Dictionary<string, object?>
-            {
-                ["deviceId"] = device.Id,
-                ["status"] = servicesResult.Status.ToString(),
-                ["count"] = servicesResult.Services.Count,
-            });
-            if (servicesResult.Status != GattCommunicationStatus.Success || servicesResult.Services.Count == 0)
-            {
-                foreach (var service in servicesResult.Services)
-                {
-                    service.Dispose();
-                }
-
-                logger.Info("Battery.Gatt.SubscribeUnavailable", new Dictionary<string, object?>
-                {
-                    ["deviceId"] = device.Id,
-                    ["reason"] = "Battery Service was not returned",
-                    ["status"] = servicesResult.Status.ToString(),
-                });
-                return false;
-            }
-            unvisitedServices = new HashSet<GattDeviceService>(servicesResult.Services);
-
-            foreach (var service in servicesResult.Services)
-            {
-                unvisitedServices.Remove(service);
-                GattSubscriptionCleanup? pendingCleanup = null;
-                var retained = false;
-                try
-                {
-                    var characteristicsResult = await service.GetCharacteristicsForUuidAsync(
-                        GattCharacteristicUuids.BatteryLevel,
-                        BluetoothCacheMode.Uncached);
-                    logger.Debug("Battery.Gatt.Subscribe.CharacteristicQuery", new Dictionary<string, object?>
-                    {
-                        ["deviceId"] = device.Id,
-                        ["serviceUuid"] = service.Uuid,
-                        ["status"] = characteristicsResult.Status.ToString(),
-                        ["count"] = characteristicsResult.Characteristics.Count,
-                    });
-                    if (characteristicsResult.Status != GattCommunicationStatus.Success)
-                    {
-                        continue;
-                    }
-
-                    var characteristic = characteristicsResult.Characteristics.FirstOrDefault(candidate =>
-                        candidate.CharacteristicProperties.HasFlag(GattCharacteristicProperties.Notify)
-                        || candidate.CharacteristicProperties.HasFlag(GattCharacteristicProperties.Indicate));
-                    if (characteristic is null)
-                    {
-                        logger.Info("Battery.Gatt.SubscribeUnavailable", new Dictionary<string, object?>
-                        {
-                            ["deviceId"] = device.Id,
-                            ["reason"] = "Battery Level characteristic does not support notifications",
-                        });
-                        continue;
-                    }
-
-                    TypedEventHandler<GattCharacteristic, GattValueChangedEventArgs> handler = (_, args) =>
-                    {
-                        if (!TryReadLevel(args.CharacteristicValue, out var level))
-                        {
-                            logger.Warning("Battery.Gatt.Notification.InvalidValue", new Dictionary<string, object?>
-                            {
-                                ["deviceId"] = device.Id,
-                                ["valueLength"] = args.CharacteristicValue?.Length,
-                            });
-                            return;
-                        }
-
-                        var state = CreateState(level);
-                        logger.Info("Battery.Gatt.Notification.ValueChanged", new Dictionary<string, object?>
-                        {
-                            ["deviceId"] = device.Id,
-                            ["percentage"] = state.Percentage,
-                        });
-                        onChanged?.Invoke(state);
-                        BatteryChanged?.Invoke(this, state);
-                    };
-                    pendingCleanup = new GattSubscriptionCleanup(
-                        () => characteristic.ValueChanged -= handler,
-                        static () => { }, // GattCharacteristic is released when the detached handler drops its reference.
-                        service.Dispose,
-                        bluetoothDevice.Dispose);
-                    characteristic.ValueChanged += handler;
-                    var configuration = characteristic.CharacteristicProperties.HasFlag(GattCharacteristicProperties.Notify)
-                        ? GattClientCharacteristicConfigurationDescriptorValue.Notify
-                        : GattClientCharacteristicConfigurationDescriptorValue.Indicate;
-                    var status = await characteristic.WriteClientCharacteristicConfigurationDescriptorAsync(configuration);
-                    logger.Debug("Battery.Gatt.Subscribe.ConfigurationResult", new Dictionary<string, object?>
-                    {
-                        ["deviceId"] = device.Id,
-                        ["configuration"] = configuration.ToString(),
-                        ["status"] = status.ToString(),
-                    });
-                    if (status != GattCommunicationStatus.Success)
-                    {
-                        continue;
-                    }
-
-                    var subscription = new Subscription(pendingCleanup);
-                    lock (sync)
-                    {
-                        if (subscriptions.Remove(device.Id, out var previous))
-                        {
-                            previous.Dispose();
-                        }
-                        subscriptions[device.Id] = subscription;
-                    }
-                    pendingCleanup = null;
-                    retained = true;
-                    createdSubscription = subscription;
-                    logger.Info("Battery.Gatt.SubscribeCompleted", new Dictionary<string, object?>
-                    {
-                        ["deviceId"] = device.Id,
-                        ["configuration"] = configuration.ToString(),
-                    });
-                    DisposeUnvisitedServices(unvisitedServices);
-                    return true;
-                }
-                finally
-                {
-                    if (pendingCleanup is not null)
-                    {
-                        pendingCleanup.DisposeWithoutDevice();
-                    }
-                    else if (!retained)
-                    {
-                        service.Dispose();
-                    }
-                }
-            }
-
-            logger.Info("Battery.Gatt.SubscribeUnavailable", new Dictionary<string, object?>
-            {
-                ["deviceId"] = device.Id,
-                ["reason"] = "No notifiable Battery Level characteristic was configured",
-            });
-            return false;
-        }
-        finally
-        {
-            DisposeUnvisitedServices(unvisitedServices);
-            if (createdSubscription is null)
-            {
-                bluetoothDevice.Dispose();
-            }
-        }
+        return result.Status == GattCommunicationStatus.Success ? result.Characteristics : [];
     }
 
-    internal static void DisposeUnvisitedServices<T>(ISet<T>? unvisitedServices)
-        where T : IDisposable
-    {
-        if (unvisitedServices is null)
-        {
-            return;
-        }
+    // AsTask asks Windows to cancel, but its task only ends when the operation does. WaitAsync
+    // releases the caller even when the Bluetooth stack ignores the request.
+    private static Task<T> RunAsync<T>(IAsyncOperation<T> operation, CancellationToken cancellationToken) =>
+        operation.AsTask(cancellationToken).WaitAsync(cancellationToken);
 
-        foreach (var service in unvisitedServices.ToArray())
+    private void LogUnavailable(string deviceId, string reason) =>
+        logger.Info("Battery.Gatt.Unavailable", new Dictionary<string, object?>
         {
-            unvisitedServices.Remove(service);
-            service.Dispose();
-        }
-    }
-
-    public ValueTask DisposeAsync()
-    {
-        Subscription[] current;
-        lock (sync)
-        {
-            current = subscriptions.Values.ToArray();
-            subscriptions.Clear();
-        }
-
-        foreach (var subscription in current)
-        {
-            subscription.Dispose();
-        }
-        logger.Info("Battery.Gatt.ProviderDisposed", new Dictionary<string, object?>
-        {
-            ["subscriptionCount"] = current.Length,
+            ["deviceId"] = deviceId,
+            ["reason"] = reason,
         });
-        return ValueTask.CompletedTask;
-    }
-
-    private BatteryState CreateState(byte level)
-    {
-        return new BatteryState
-        {
-            Percentage = level <= 100 ? level : null,
-            IsCharging = null,
-            Source = Name,
-            LastUpdated = DateTimeOffset.UtcNow,
-            Confidence = level <= 100 ? BatteryConfidence.High : BatteryConfidence.Unknown,
-        };
-    }
 
     internal static bool TryParseBatteryLevel(ReadOnlySpan<byte> value, out byte level)
     {
-        if (value.IsEmpty)
+        level = value.IsEmpty ? byte.MaxValue : value[0];
+        if (level <= 100)
         {
-            level = 0;
-            return false;
+            return true;
         }
 
-        return TryParseBatteryLevel(value[0], out level);
-    }
-
-    private static bool TryParseBatteryLevel(byte value, out byte level)
-    {
-        if (value > 100)
-        {
-            level = 0;
-            return false;
-        }
-
-        level = value;
-        return true;
-    }
-
-    private static bool TryReadLevel(IBuffer? buffer, out byte level)
-    {
-        if (buffer is null || buffer.Length < 1)
-        {
-            level = 0;
-            return false;
-        }
-
-        var reader = DataReader.FromBuffer(buffer);
-        return TryParseBatteryLevel(reader.ReadByte(), out level);
-    }
-
-    private sealed class Subscription : IDisposable
-    {
-        private readonly GattSubscriptionCleanup cleanup;
-
-        public Subscription(GattSubscriptionCleanup cleanup)
-        {
-            this.cleanup = cleanup ?? throw new ArgumentNullException(nameof(cleanup));
-        }
-
-        public void Dispose() => cleanup.Dispose();
+        level = 0;
+        return false;
     }
 }

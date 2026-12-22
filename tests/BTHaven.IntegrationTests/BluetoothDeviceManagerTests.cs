@@ -1,6 +1,7 @@
 using BTHaven.Core.Devices;
 using BTHaven.Windows.Bluetooth;
 using BTHaven.Windows.Diagnostics;
+using Windows.Devices.Enumeration;
 
 namespace BTHaven.IntegrationTests;
 
@@ -185,7 +186,7 @@ public sealed class BluetoothDeviceManagerTests
     }
 
     [Fact]
-    public async Task Scalar_provenance_uses_present_newest_transport_and_endpoint_id_ties()
+    public async Task Scalar_provenance_uses_presence_transport_and_endpoint_id_and_ignores_the_last_update()
     {
         var observedAt = DateTimeOffset.Parse("2026-09-01T12:00:00Z");
 
@@ -205,23 +206,10 @@ public sealed class BluetoothDeviceManagerTests
             "Present older");
 
         await AssertPreferredNameAsync(
-            Observation("older", BluetoothTransport.Classic, "newest-case", null, isConnected: false) with
-            {
-                Name = "Older",
-                ObservedAt = observedAt,
-            },
-            Observation("newer", BluetoothTransport.LowEnergy, "newest-case", null, isConnected: false) with
-            {
-                Name = "Newer",
-                ObservedAt = observedAt.AddMinutes(1),
-            },
-            "Newer");
-
-        await AssertPreferredNameAsync(
             Observation("ble", BluetoothTransport.LowEnergy, "transport-case", null, isConnected: false) with
             {
                 Name = "Low energy",
-                ObservedAt = observedAt,
+                ObservedAt = observedAt.AddMinutes(1),
             },
             Observation("classic", BluetoothTransport.Classic, "transport-case", null, isConnected: false) with
             {
@@ -299,6 +287,7 @@ public sealed class BluetoothDeviceManagerTests
         {
             ContainerId = null,
             Address = null,
+            Manufacturer = "Acme",
         });
 
         var updated = ReadChange(manager);
@@ -462,20 +451,165 @@ public sealed class BluetoothDeviceManagerTests
     }
 
     [Fact]
-    public async Task Reapplying_an_equivalent_observation_emits_updated_for_the_same_logical_id()
+    public async Task An_observation_that_repeats_the_known_state_is_neither_published_nor_logged()
     {
-        await using var manager = new BluetoothDeviceManager();
-        var observation = Observation("endpoint", BluetoothTransport.Classic, "container-same", "001122334455");
+        var logger = new RecordingLogger();
+        await using var manager = new BluetoothDeviceManager(logger);
+        var observation = Observation(
+            "endpoint",
+            BluetoothTransport.Classic,
+            "container-same",
+            "001122334455",
+            services: ["RFCOMM"]);
         manager.ApplyObservationForTesting(observation);
         _ = ReadChange(manager);
 
-        manager.ApplyObservationForTesting(observation);
+        manager.ApplyObservationForTesting(observation with
+        {
+            ObservedAt = observation.ObservedAt.AddMinutes(1),
+            Services = ["RFCOMM"],
+        });
 
-        var change = ReadChange(manager);
-        Assert.Equal(BluetoothDeviceChangeKind.Updated, change.Kind);
-        Assert.Equal("container:CONTAINER-SAME", change.DeviceId);
         Assert.False(manager.TryReadChangeForTesting(out _));
+        Assert.Empty(logger.EventNames("Bluetooth.Device.Updated"));
         Assert.Single(manager.GetModelsForTesting());
+    }
+
+    [Fact]
+    public async Task Connected_at_marks_only_a_connection_seen_by_this_process()
+    {
+        await using var manager = new BluetoothDeviceManager();
+        var observation = Observation("endpoint", BluetoothTransport.Classic, "container-edge", "001122334455");
+        DateTimeOffset? ConnectedAt() =>
+            Assert.Single(Assert.Single(manager.GetModelsForTesting()).Endpoints).ConnectedAt;
+
+        manager.ApplyObservationForTesting(observation);
+        Assert.Null(ConnectedAt());
+
+        manager.ApplyObservationForTesting(observation with { IsConnected = false });
+        Assert.Null(ConnectedAt());
+
+        manager.ApplyObservationForTesting(observation);
+        var connectedAt = ConnectedAt();
+        Assert.NotNull(connectedAt);
+
+        manager.ApplyObservationForTesting(observation with { Name = "Renamed" });
+        Assert.Equal(connectedAt, ConnectedAt());
+    }
+
+    [Fact]
+    public async Task A_watcher_that_stops_after_the_enumeration_fails_the_subscription_and_restarts()
+    {
+        var watchers = new FakeWatchers();
+        await using var manager = new BluetoothDeviceManager(null, watchers.Create);
+        var phone = Observation("phone", BluetoothTransport.Classic, "container-phone", "001122334455");
+        var headset = Observation("headset", BluetoothTransport.Classic, "container-headset", "AABBCCDDEEFF");
+
+        var snapshot = manager.GetDevicesAsync(BluetoothDeviceFilter.All);
+        watchers.Classic.RaiseAdded(phone);
+        watchers.Classic.RaiseAdded(headset);
+        watchers.CompleteEnumeration();
+        Assert.Equal(2, (await snapshot.WaitAsync(Timeout)).Count);
+
+        await using var changes = manager.WatchAsync().GetAsyncEnumerator();
+        Assert.True(await changes.MoveNextAsync().AsTask().WaitAsync(Timeout));
+        Assert.True(await changes.MoveNextAsync().AsTask().WaitAsync(Timeout));
+        var waiting = changes.MoveNextAsync().AsTask();
+        Assert.False(waiting.IsCompleted);
+
+        // The Bluetooth service restarted: one watcher aborts long after the enumeration.
+        var (firstClassic, firstBle) = (watchers.Classic, watchers.LowEnergy);
+        firstClassic.Abort();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => waiting.WaitAsync(Timeout));
+        Assert.Equal(DeviceWatcherStatus.Stopped, firstBle.Status);
+
+        // The next subscription starts new watchers. The headset was unpaired in between, so only the
+        // new enumeration can tell that it is gone.
+        await using var restarted = manager.WatchAsync().GetAsyncEnumerator();
+        var next = restarted.MoveNextAsync().AsTask();
+        Assert.NotSame(firstClassic, watchers.Classic);
+        watchers.Classic.RaiseAdded(phone);
+        watchers.CompleteEnumeration();
+
+        Assert.True(await next.WaitAsync(Timeout));
+        Assert.Equal(BluetoothDeviceChangeKind.Removed, restarted.Current.Kind);
+        Assert.Equal("container:CONTAINER-HEADSET", restarted.Current.DeviceId);
+        Assert.Equal(
+            "container:CONTAINER-PHONE",
+            Assert.Single(await manager.GetDevicesAsync(BluetoothDeviceFilter.All)).Id);
+    }
+
+    [Fact]
+    public async Task Disposing_the_manager_completes_the_subscription_without_an_error()
+    {
+        var watchers = new FakeWatchers();
+        var manager = new BluetoothDeviceManager(null, watchers.Create);
+        await using var changes = manager.WatchAsync().GetAsyncEnumerator();
+        var next = changes.MoveNextAsync().AsTask();
+        watchers.CompleteEnumeration();
+
+        await manager.DisposeAsync();
+
+        Assert.False(await next.WaitAsync(Timeout));
+    }
+
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
+
+    private sealed class FakeWatchers
+    {
+        public FakeWatcher Classic { get; private set; } = null!;
+        public FakeWatcher LowEnergy { get; private set; } = null!;
+
+        public IBluetoothEndpointWatcher Create(BluetoothTransport transport) =>
+            transport == BluetoothTransport.Classic ? Classic = new FakeWatcher() : LowEnergy = new FakeWatcher();
+
+        public void CompleteEnumeration()
+        {
+            Classic.CompleteEnumeration();
+            LowEnergy.CompleteEnumeration();
+        }
+    }
+
+    private sealed class FakeWatcher : IBluetoothEndpointWatcher
+    {
+        public event Action<string, Func<BluetoothDeviceObservation>>? Added;
+        public event Action<string, Func<BluetoothDeviceObservation, BluetoothDeviceObservation>>? Updated
+        {
+            add { }
+            remove { }
+        }
+
+        public event Action<string>? Removed
+        {
+            add { }
+            remove { }
+        }
+
+        public event Action? EnumerationCompleted;
+        public event Action? Stopped;
+
+        public DeviceWatcherStatus Status { get; private set; } = DeviceWatcherStatus.Created;
+
+        public void Start() => Status = DeviceWatcherStatus.Started;
+
+        public void Stop() => End(DeviceWatcherStatus.Stopped);
+
+        public void Abort() => End(DeviceWatcherStatus.Aborted);
+
+        public void RaiseAdded(BluetoothDeviceObservation observation) => Added?.Invoke(observation.Id, () => observation);
+
+        public void CompleteEnumeration()
+        {
+            Status = DeviceWatcherStatus.EnumerationCompleted;
+            EnumerationCompleted?.Invoke();
+        }
+
+        private void End(DeviceWatcherStatus status)
+        {
+            Status = status;
+            Stopped?.Invoke();
+        }
     }
 
     [Fact]

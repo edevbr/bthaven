@@ -180,11 +180,13 @@ public sealed class DiagnosticsExporter
         }
 
         var snapshots = new List<BluetoothDeviceInspectionSnapshot>(devices.Count);
-        foreach (var device in devices)
+        // An export must not disturb an audio session: calling every paired device, including the ones
+        // that are off or away, would page the radio for minutes.
+        foreach (var device in devices.Where(device => device.IsConnected))
         {
             try
             {
-                snapshots.Add(await deviceInspector.InspectAsync(device, cancellationToken).ConfigureAwait(false));
+                snapshots.Add(await deviceInspector.InspectPassivelyAsync(device, cancellationToken).ConfigureAwait(false));
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -645,6 +647,7 @@ public sealed class DiagnosticsExporter
                     "A failed observation stays represented: unknown fields stay null (never zeros or negative facts), a partially successful observation keeps what it did observe, and the sanitized errors list plus adapterStatus/hfpStatus identify what failed.",
                     "The counts are included-record counts - what this archive contains - not observation counts: a failed device or audio read leaves its collection empty, so consult the errors list (and adapterStatus/hfpStatus for those two sections) instead of reading zero as an observed empty inventory; a successful empty list simply has no error entry.",
                     "A partial inspection keeps the snapshots that succeeded and reports each failed inspection separately in the errors list.",
+                    "Only connected devices are inspected, from what Windows already holds: the export never calls a device, so the other devices have no inspection entry.",
                     "HFP transport operations are never invoked by the export.",
                     "The live battery diagnostic snapshot is included; the opt-in battery history, alert state and session timeline are not.",
                     "The archive is a redacted subset: local logs and the local device list remain the raw sources.",

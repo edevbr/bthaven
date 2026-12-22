@@ -455,12 +455,11 @@ public sealed class A2dpAutoReconnectServiceTests
 
     [Fact]
     [Trait("Category", "Integration")]
-    public async Task Opens_only_after_windows_connects_the_target_and_the_phone_grace_ends()
+    public async Task Opens_as_soon_as_windows_connects_the_target()
     {
         var sink = new FakeReconnectSink { AvailableDevices = [CreateTarget("target")] };
         var logger = new LoopFailureLogger();
-        var durations = new ConcurrentQueue<TimeSpan>();
-        await using var service = CreateService(sink, GraceOnlyDelay(durations), logger);
+        await using var service = CreateService(sink, Blocked, logger);
 
         service.ReportWindowsConnection("target", isConnected: false);
         await service.EnableAsync("target");
@@ -473,7 +472,6 @@ public sealed class A2dpAutoReconnectServiceTests
         await logger.Seen("A2DP.AutoReconnect.Succeeded").WaitAsync(TimeSpan.FromSeconds(1));
 
         Assert.Equal(1, sink.ConnectCalls);
-        Assert.Contains(A2dpAutoReconnectService.PhoneOpenGrace, durations);
         await service.DisableAsync();
     }
 
@@ -483,7 +481,7 @@ public sealed class A2dpAutoReconnectServiceTests
     {
         var sink = new FakeReconnectSink { AvailableDevices = [CreateTarget("target")] };
         var logger = new LoopFailureLogger();
-        await using var service = CreateService(sink, GraceOnlyDelay(new ConcurrentQueue<TimeSpan>()), logger);
+        await using var service = CreateService(sink, Blocked, logger);
 
         service.ReportWindowsConnection("target", isConnected: true);
         await service.EnableAsync("target");
@@ -503,15 +501,9 @@ public sealed class A2dpAutoReconnectServiceTests
         await service.DisableAsync();
     }
 
-    // Only the phone grace completes; every other wait (state wait, backoff) blocks until cancelled.
-    private static Func<TimeSpan, CancellationToken, Task> GraceOnlyDelay(ConcurrentQueue<TimeSpan> durations) =>
-        (duration, cancellationToken) =>
-        {
-            durations.Enqueue(duration);
-            return duration == A2dpAutoReconnectService.PhoneOpenGrace
-                ? Task.CompletedTask
-                : Task.Delay(Timeout.Infinite, cancellationToken);
-        };
+    // Every timed wait (state wait, backoff) blocks until cancelled.
+    private static Task Blocked(TimeSpan duration, CancellationToken cancellationToken) =>
+        Task.Delay(Timeout.Infinite, cancellationToken);
 
     private static RemoteAudioDeviceInfo CreateTarget(string id)
         => new(id, "Target", null, null);

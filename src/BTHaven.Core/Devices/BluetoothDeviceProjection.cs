@@ -19,6 +19,7 @@ public sealed record BluetoothDeviceObservation
     public IReadOnlyList<string> Services { get; init; } = [];
     public IReadOnlyList<string> Profiles { get; init; } = [];
     public DateTimeOffset ObservedAt { get; init; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset? ConnectedAt { get; init; }
 }
 
 public static class BluetoothDeviceIdentity
@@ -97,6 +98,7 @@ public static class BluetoothDeviceProjection
                     IsConnected = observation.IsConnected,
                     IsPresent = observation.IsPresent,
                     ObservedAt = observation.ObservedAt,
+                    ConnectedAt = observation.ConnectedAt,
                 },
             ],
             Services = observation.Services,

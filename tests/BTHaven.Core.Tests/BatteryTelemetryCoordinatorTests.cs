@@ -95,6 +95,43 @@ public sealed class BatteryTelemetryCoordinatorTests
     }
 
     [Fact]
+    public async Task A_newer_refresh_cancels_the_replaced_query_and_frees_its_slot()
+    {
+        var service = new ControlledBatteryService();
+        var coordinator = new BatteryTelemetryCoordinator(service, maxConcurrency: 1);
+        var replaced = coordinator.RefreshAsync([Device("phone"), Device("headset")], priorityDeviceId: "phone");
+        await service.WaitForStartsAsync(1);
+
+        // The only slot is taken by a query that never answers: nothing else could start without
+        // canceling it. The replaced refresh still finishes its other device.
+        var newer = coordinator.RefreshAsync([Device("phone")], priorityDeviceId: "phone");
+        await service.WaitForStartsAsync(2);
+        service.CompleteAll(Available(60));
+        await Task.WhenAll(replaced, newer).WaitAsync(TimeSpan.FromSeconds(5));
+
+        foreach (var deviceId in new[] { "phone", "headset" })
+        {
+            Assert.True(coordinator.TryGet(deviceId, out var entry));
+            Assert.Equal(60, entry.Current?.Percentage);
+        }
+    }
+
+    [Fact]
+    public async Task Invalidate_cancels_the_query_in_flight()
+    {
+        var service = new ControlledBatteryService();
+        var coordinator = new BatteryTelemetryCoordinator(service);
+        var refresh = coordinator.RefreshAsync([Device("phone")], priorityDeviceId: "phone");
+        await service.WaitForStartsAsync(1);
+
+        coordinator.Invalidate("phone");
+
+        await refresh.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(coordinator.TryGet("phone", out var entry));
+        Assert.Equal(BatteryTelemetryStatus.Unavailable, entry.Status);
+    }
+
+    [Fact]
     public async Task Unavailable_attempt_retains_last_available_reading()
     {
         var service = new ControlledBatteryService();

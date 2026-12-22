@@ -199,6 +199,12 @@ public sealed class A2dpSinkService : IMediaAudioSink, IA2dpReconnectSink, IAsyn
         var attempt = new ConnectAttempt();
         try
         {
+            // Already playing this target: reopening would only drop the stream.
+            if (IsOpenedFor(requestedDeviceId))
+            {
+                return true;
+            }
+
             return await OpenCandidateAsync(requestedDeviceId, attempt, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -241,14 +247,17 @@ public sealed class A2dpSinkService : IMediaAudioSink, IA2dpReconnectSink, IAsyn
         CancellationToken cancellationToken)
     {
         CancelPendingRefresh();
+
+        // Windows tears the A2DP transport down when the last reference goes away, so a connection
+        // that is already started for this target is opened as is instead of being recreated.
+        var started = TakeStartedConnection(requestedDeviceId);
         DisconnectCurrent();
-        // Fresh-object policy: the listener for this target gives way to the candidate below.
-        RemoveListener(requestedDeviceId, "connecting");
         lock (sync)
         {
             attempt.Generation = ++generation;
         }
-        var candidate = connectionFactory(requestedDeviceId);
+
+        var candidate = started ?? connectionFactory(requestedDeviceId);
         attempt.Candidate = candidate;
         if (candidate is null)
         {
@@ -269,7 +278,11 @@ public sealed class A2dpSinkService : IMediaAudioSink, IA2dpReconnectSink, IAsyn
             ["state"] = candidate.State.ToString(),
         });
         var openStartedAt = Stopwatch.GetTimestamp();
-        await candidate.StartAsync().ConfigureAwait(false);
+        if (started is null)
+        {
+            await candidate.StartAsync().ConfigureAwait(false);
+        }
+
         SetState(MediaAudioSinkState.Started, requestedDeviceId);
         SetState(MediaAudioSinkState.Opening, requestedDeviceId);
         var openStatus = await candidate.OpenAsync().ConfigureAwait(false);
@@ -280,9 +293,10 @@ public sealed class A2dpSinkService : IMediaAudioSink, IA2dpReconnectSink, IAsyn
             ["state"] = candidate.State.ToString(),
             ["elapsedMs"] = ElapsedMilliseconds(openStartedAt),
         });
-        cancellationToken.ThrowIfCancellationRequested();
+        // OpenAsync cannot be cancelled: once it succeeded the stream is live and is kept.
         if (openStatus != AudioPlaybackConnectionOpenResultStatus.Success)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             SetState(MediaAudioSinkState.Failed, null);
             return false;
         }
@@ -309,6 +323,56 @@ public sealed class A2dpSinkService : IMediaAudioSink, IA2dpReconnectSink, IAsyn
         attempt.StateChanged = null;
         ScheduleRefresh(requestedDeviceId, attempt.Generation);
         return true;
+    }
+
+    private bool IsOpenedFor(string targetId)
+    {
+        lock (sync)
+        {
+            return connection is not null
+                && state == MediaAudioSinkState.Opened
+                && string.Equals(connectionTargetId, targetId, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    // Detaches the listener, or the closed current connection, of a target so it can be opened.
+    private IA2dpConnection? TakeStartedConnection(string targetId)
+    {
+        ListenerEntry? entry;
+        lock (sync)
+        {
+            listeners.Remove(targetId, out entry);
+        }
+
+        if (entry is not null)
+        {
+            entry.Connection.StateChanged -= entry.StateChanged;
+            return entry.Connection;
+        }
+
+        IA2dpConnection current;
+        Action<IA2dpConnection>? handler;
+        lock (sync)
+        {
+            if (connection is null
+                || !string.Equals(connectionTargetId, targetId, StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            current = connection;
+            handler = connectionStateChanged;
+            connection = null;
+            connectionStateChanged = null;
+            connectionTargetId = null;
+        }
+
+        if (handler is not null)
+        {
+            current.StateChanged -= handler;
+        }
+
+        return current;
     }
 
     private void AttachCandidate(IA2dpConnection candidate, string requestedDeviceId, ConnectAttempt attempt)

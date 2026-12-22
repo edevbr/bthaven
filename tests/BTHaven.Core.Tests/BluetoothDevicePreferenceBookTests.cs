@@ -111,30 +111,27 @@ public sealed class BluetoothDevicePreferenceBookTests
     }
 
     [Fact]
-    public void Book_caps_its_live_contents_and_keeps_the_just_written_preference()
+    public void Book_never_outgrows_a_local_settings_value_and_keeps_the_just_written_preference()
     {
+        // Um valor do LocalSettings aceita 8 KB, ou 4.096 caracteres UTF-16.
+        const int localSettingsCharacters = 4_096;
+        var alias = new string('ç', 60);
         var book = BluetoothDevicePreferenceBook.Empty;
-        for (var index = 0; index < 200; index++)
+        for (var index = 0; index < 60; index++)
         {
-            book = book.ToggleFavorite($"device-{index:000}");
+            var deviceId = $"container:{index:00000000}-0000-0000-0000-000000000000";
+            book = book.WithAlias(deviceId, alias);
+
+            Assert.Equal(alias, book.For(deviceId).Alias);
+            Assert.True(book.Serialize().Length < localSettingsCharacters);
         }
 
-        Assert.Equal(200, book.Count);
-
-        // O id novo ordena depois de todos os existentes: a vitima determinista e a ultima chave
-        // em ordem entre as antigas, nunca a preferencia recem-escrita.
-        book = book.TogglePinned("zzz-overflow");
-
-        Assert.Equal(200, book.Count);
-        Assert.True(book.For("zzz-overflow").IsPinned);
-        Assert.Equal(BluetoothDevicePreference.None, book.For("device-199"));
+        Assert.InRange(book.Count, 10, 59);
 
         // O conteudo em memoria e exatamente o que o formato serializado guarda.
         var roundTripped = BluetoothDevicePreferenceBook.Parse(book.Serialize());
-
         Assert.Equal(book.Count, roundTripped.Count);
-        Assert.True(roundTripped.For("zzz-overflow").IsPinned);
-        Assert.Equal(BluetoothDevicePreference.None, roundTripped.For("device-199"));
+        Assert.Equal(book.Serialize(), roundTripped.Serialize());
     }
 
     private static string Encode(string value) =>

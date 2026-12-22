@@ -64,9 +64,12 @@ public sealed class A2dpSinkServiceTests
     }
 
     [Fact]
-    public async Task Cancellation_during_open_disposes_candidate_and_finishes_failed()
+    public async Task Cancellation_during_a_failing_open_disposes_candidate_and_finishes_failed()
     {
-        var connection = new FakeConnection("selector-cancel", waitForOpen: true);
+        var connection = new FakeConnection(
+            "selector-cancel",
+            waitForOpen: true,
+            openStatus: AudioPlaybackConnectionOpenResultStatus.RequestTimedOut);
         await using var service = CreateService(connection);
         using var cancellation = new CancellationTokenSource();
 
@@ -81,6 +84,23 @@ public sealed class A2dpSinkServiceTests
         Assert.Null(service.DeviceId);
         Assert.False(service.IsEnabled);
         Assert.Equal(1, connection.DisposeCount);
+    }
+
+    [Fact]
+    public async Task Cancellation_that_arrives_after_a_successful_open_keeps_the_stream()
+    {
+        var connection = new FakeConnection("selector-late-cancel", waitForOpen: true);
+        await using var service = CreateService(connection);
+        using var cancellation = new CancellationTokenSource();
+
+        var connectTask = service.ConnectAsync(connection.DeviceId, cancellation.Token);
+        await connection.OpenStarted.Task;
+        cancellation.Cancel();
+        connection.AllowOpen();
+
+        Assert.True(await connectTask);
+        Assert.Equal(MediaAudioSinkState.Opened, service.State);
+        Assert.Equal(0, connection.DisposeCount);
     }
 
     [Fact]
@@ -241,9 +261,7 @@ public sealed class A2dpSinkServiceTests
     public async Task Refresh_failure_keeps_the_started_connection_listening_for_a_listened_target()
     {
         var factory = new ConnectionFactory();
-        // First planned connection is the listener created by SetListeningTargetsAsync; the second
-        // is the explicit connect candidate.
-        factory.Plan(new FakeConnection("phone"));
+        // The first planned connection is the listener, which the explicit connect then opens.
         factory.Plan(new FakeConnection("phone"));
         var firstFailure = new FakeConnection("phone", openStatus: (AudioPlaybackConnectionOpenResultStatus)int.MaxValue);
         var failing = new FakeConnection("phone", openStatus: (AudioPlaybackConnectionOpenResultStatus)int.MaxValue);
@@ -261,7 +279,7 @@ public sealed class A2dpSinkServiceTests
         delay.ReleaseAll();
         await failed;
 
-        Assert.Equal(4, factory.CreatedFor("phone").Count);
+        Assert.Equal(3, factory.CreatedFor("phone").Count);
         Assert.Equal(1, firstFailure.DisposeCount);
         Assert.Equal(0, failing.DisposeCount);
         Assert.Null(service.DeviceId);
@@ -272,7 +290,7 @@ public sealed class A2dpSinkServiceTests
 
         Assert.Equal(MediaAudioSinkState.Opened, service.State);
         Assert.Equal("phone", service.DeviceId);
-        Assert.Equal(4, factory.CreatedFor("phone").Count);
+        Assert.Equal(3, factory.CreatedFor("phone").Count);
         Assert.Equal(0, failing.DisposeCount);
     }
 
@@ -362,14 +380,14 @@ public sealed class A2dpSinkServiceTests
         var listener = Assert.Single(factory.CreatedFor("phone"));
 
         Assert.True(await service.ConnectAsync("phone"));
-        Assert.Equal(1, listener.DisposeCount);
-        var connected = factory.CreatedFor("phone")[1];
+        Assert.Equal(0, listener.DisposeCount);
+        var connected = Assert.Single(factory.CreatedFor("phone"));
         await service.DisconnectAsync();
 
         var connections = factory.CreatedFor("phone");
-        Assert.Equal(3, connections.Count);
+        Assert.Equal(2, connections.Count);
         Assert.Equal(1, connected.DisposeCount);
-        var relistening = connections[2];
+        var relistening = connections[1];
         Assert.Equal(1, relistening.StartCount);
         Assert.Equal(0, relistening.OpenCount);
         Assert.Equal(0, relistening.DisposeCount);
@@ -388,11 +406,11 @@ public sealed class A2dpSinkServiceTests
         Assert.True(await service.ConnectAsync("phone-b"));
 
         var phoneA = factory.CreatedFor("phone-a");
-        Assert.Equal(3, phoneA.Count);
-        Assert.Equal(1, phoneA[1].DisposeCount);
-        Assert.Equal(1, phoneA[2].StartCount);
-        Assert.Equal(0, phoneA[2].OpenCount);
-        Assert.Equal(0, phoneA[2].DisposeCount);
+        Assert.Equal(2, phoneA.Count);
+        Assert.Equal(1, phoneA[0].DisposeCount);
+        Assert.Equal(1, phoneA[1].StartCount);
+        Assert.Equal(0, phoneA[1].OpenCount);
+        Assert.Equal(0, phoneA[1].DisposeCount);
         Assert.Equal("phone-b", service.DeviceId);
         Assert.Equal(MediaAudioSinkState.Opened, service.State);
     }
@@ -404,7 +422,7 @@ public sealed class A2dpSinkServiceTests
         await using var service = new A2dpSinkService(factory.Create);
         await service.SetListeningTargetsAsync(["phone-a", "phone-b"]);
         Assert.True(await service.ConnectAsync("phone-a"));
-        var connectedA = factory.CreatedFor("phone-a")[1];
+        var connectedA = Assert.Single(factory.CreatedFor("phone-a"));
         var listenerB = Assert.Single(factory.CreatedFor("phone-b"));
 
         await service.SetListeningTargetsAsync([]);
@@ -417,7 +435,7 @@ public sealed class A2dpSinkServiceTests
 
         await service.DisconnectAsync();
 
-        Assert.Equal(2, factory.CreatedFor("phone-a").Count);
+        Assert.Single(factory.CreatedFor("phone-a"));
         Assert.Single(factory.CreatedFor("phone-b"));
     }
 

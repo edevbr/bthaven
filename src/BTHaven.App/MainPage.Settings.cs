@@ -277,7 +277,7 @@ public sealed partial class MainPage
         AppSettings.WriteAllowIncomingConnections(allowIncoming);
         if (allowIncoming != allowIncomingBefore)
         {
-            _ = RunOperationAsync(RefreshListeningAsync);
+            _ = RunOperationAsync(receiver.RefreshListeningAsync);
         }
 
         var startupRequested = startupToggle.IsEnabled && startupToggle.IsOn != IsStartupOn(startupState);

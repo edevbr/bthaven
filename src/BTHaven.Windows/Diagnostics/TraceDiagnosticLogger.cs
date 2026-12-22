@@ -12,22 +12,30 @@ using BTHaven.Core.Settings;
 namespace BTHaven.Windows.Diagnostics;
 
 /// <summary>
-/// Durable local JSONL diagnostics. Events are flushed before the call returns so a crash or
-/// Bluetooth service restart leaves an actionable trail. The write of a shared log file is
-/// serialized with other app instances by a named mutex; when that gate cannot be acquired the
-/// event is only published to <see cref="System.Diagnostics.Trace"/> and the durable write is
-/// skipped, so the shared file is never appended or pruned without owning the gate. Retention keeps
+/// Durable local JSONL diagnostics. Events are queued in memory and written in batches off the
+/// calling thread, so logging never costs the UI or a Bluetooth handler a disk write; errors,
+/// <see cref="Flush"/> and <see cref="Dispose"/> write the queue to disk before returning, and every
+/// read writes it first. A crash can lose at most the last <see cref="WriteDelay"/> of non-error
+/// events. The write of a shared log file is serialized with other app instances by a named mutex;
+/// while that gate cannot be acquired the events stay queued (bounded, oldest dropped first), so the
+/// shared file is never appended or pruned without owning the gate. Retention keeps
 /// the newest files according to the shared setting file in the log directory, so every instance
 /// prunes with the value the user chose. Raw audio is never logged. Local files retain raw device identities; only redacted reads and diagnostics
 /// exports pseudonymize them.
 /// </summary>
-public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
+public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger, IDisposable
 {
+    /// <summary>Set to 1 to also record Trace and Debug events, which are off by default.</summary>
+    internal const string VerboseVariable = "BTHAVEN_VERBOSE_LOG";
     private const string SchemaVersion = "3";
     private const long MaxFileBytes = 10 * 1024 * 1024;
     /// <summary>File shared by every writer that keeps the newest files; the value is re-read at prune time.</summary>
     internal const string RetentionFileName = "retention.json";
     private const int FileGateTimeoutMilliseconds = 5_000;
+    // Reached only when another process holds the log for minutes.
+    private const int MaxPendingLines = 10_000;
+    private static readonly TimeSpan WriteDelay = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(1);
     private static readonly UTF8Encoding Utf8NoBom = new(false);
     private static readonly Regex SecretAssignment = new(
         @"(?i)(password|passwd|token|secret|authorization|cookie|private[_ -]?key|connection[_ -]?string)\s*[:=]\s*[^\s,;]+",
@@ -38,9 +46,19 @@ public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
         WriteIndented = false,
     };
 
-    public static TraceDiagnosticLogger Instance { get; } = new();
+    public static TraceDiagnosticLogger Instance { get; } = CreateShared();
 
+    // Held while touching the log files; always taken after the file gate.
     private readonly object sync = new();
+    // Guards the queue and the flags below; never held during I/O.
+    private readonly object pendingSync = new();
+    private readonly Queue<string> pending = new();
+    private readonly Timer writeTimer;
+    private bool writeScheduled;
+    private bool writing;
+    private bool unsynced;
+    private bool disposed;
+    private readonly bool verbose;
     private readonly string logDirectory;
     // Criado uma unica vez, de forma thread-safe. A criacao nunca espera pelo mutex: a espera
     // fica em AcquireFileGate, fora de qualquer lock, para uma escrita concorrente nao segurar a
@@ -51,8 +69,10 @@ public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
     private long sequence;
     private string? lastWrittenPath;
 
-    public TraceDiagnosticLogger(string? logDirectory = null)
+    public TraceDiagnosticLogger(string? logDirectory = null, bool verbose = false)
     {
+        this.verbose = verbose;
+        writeTimer = new Timer(_ => WriteInBackground());
         this.logDirectory = logDirectory ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "BTHaven",
@@ -78,6 +98,16 @@ public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
         }
     }
 
+    // The shared instance lives as long as the process, so the process exit is what disposes it: that
+    // covers the app and every tool that logs through it, whichever way they end.
+    private static TraceDiagnosticLogger CreateShared()
+    {
+        var logger = new TraceDiagnosticLogger(
+            verbose: Environment.GetEnvironmentVariable(VerboseVariable) == "1");
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => logger.Dispose();
+        return logger;
+    }
+
     public string LogDirectory => logDirectory;
 
     public string SessionId => sessionId;
@@ -90,8 +120,9 @@ public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
     public event EventHandler<DiagnosticLogEntry>? EntryPublished;
 
     /// <summary>
-    /// Tempo maximo que uma escrita espera pelo gate de outra instancia; passado isso ela vai
-    /// apenas para o Trace. Ajustavel para um teste exercitar o caminho sem esperar os 5 s.
+    /// Tempo maximo que uma escrita espera pelo gate de outra instancia; passado isso os eventos
+    /// ficam na fila e a escrita e tentada de novo. Ajustavel para um teste exercitar o caminho sem
+    /// esperar os 5 s.
     /// </summary>
     internal TimeSpan FileGateTimeout { get; init; } = TimeSpan.FromMilliseconds(FileGateTimeoutMilliseconds);
 
@@ -201,12 +232,18 @@ public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
 
     public void Trace(string eventName, IReadOnlyDictionary<string, object?>? fields = null)
     {
-        Write(eventName, fields, "trace");
+        if (verbose)
+        {
+            Write(eventName, fields, "trace");
+        }
     }
 
     public void Debug(string eventName, IReadOnlyDictionary<string, object?>? fields = null)
     {
-        Write(eventName, fields, "debug");
+        if (verbose)
+        {
+            Write(eventName, fields, "debug");
+        }
     }
 
     public void Info(string eventName, IReadOnlyDictionary<string, object?>? fields = null)
@@ -236,6 +273,7 @@ public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
             return [];
         }
 
+        WriteNow(flushToDisk: false);
         var pseudonyms = redactSensitive ? new DiagnosticPseudonymMap() : null;
         // A janela pedida vive no fim das geracoes mais novas, entao a leitura comeca pela mais
         // nova e para assim que a janela esta cheia: abrir sempre todas as geracoes custaria ate
@@ -432,10 +470,24 @@ public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
             },
         }, JsonOptions);
 
-    public void Flush()
+    /// <summary>Writes every queued event to disk before returning.</summary>
+    public void Flush() => WriteNow(flushToDisk: true);
+
+    /// <summary>Writes the queue and stops the background writer. Later events are written on the calling thread.</summary>
+    public void Dispose()
     {
-        // Events are opened, written, flushed and closed synchronously. This method documents
-        // that durability contract for lifecycle callers.
+        lock (pendingSync)
+        {
+            if (disposed)
+            {
+                return;
+            }
+
+            disposed = true;
+        }
+
+        writeTimer.Dispose();
+        WritePending(flushToDisk: true);
     }
 
     private void WriteException(
@@ -535,23 +587,94 @@ public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
             };
         }
 
-        try
+        Enqueue(line, writeNow: level is "error" or "critical");
+        System.Diagnostics.Trace.WriteLine(line);
+        PublishEntry(entry);
+    }
+
+    private void Enqueue(string line, bool writeNow)
+    {
+        lock (pendingSync)
         {
-            // O diretorio e compartilhado entre instancias do app (o WinUI abre varias por
-            // padrao): o mutex nomeado serializa escolher o arquivo, anexar e podar entre
-            // processos, para duas instancias nao escolherem a mesma geracao de rollover, nao
-            // entrelacarem linhas e nao apagarem o arquivo que a outra esta anexando. Sem a
-            // posse do gate a escrita duravel e pulada em vez de reintroduzir essa colisao: o
-            // evento ainda sai no Trace e a operacao observada nao falha.
-            using var gate = AcquireFileGate();
-            if (gate is null)
+            if (pending.Count >= MaxPendingLines)
             {
-                System.Diagnostics.Trace.WriteLine(line);
-                PublishEntry(entry);
-                return;
+                // The gap stays visible in the file: the sequence numbers of a session are contiguous.
+                pending.Dequeue();
             }
 
-            lock (sync)
+            pending.Enqueue(line);
+            writeNow |= disposed;
+            if (!writeNow)
+            {
+                ScheduleWriteLocked(WriteDelay);
+            }
+        }
+
+        if (writeNow)
+        {
+            WriteNow(flushToDisk: true);
+        }
+    }
+
+    // Must be called with `pendingSync` held.
+    private void ScheduleWriteLocked(TimeSpan delay)
+    {
+        if (!writeScheduled && !disposed)
+        {
+            writeScheduled = true;
+            writeTimer.Change(delay, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private void WriteInBackground()
+    {
+        var written = WritePending(flushToDisk: false);
+        lock (pendingSync)
+        {
+            writeScheduled = false;
+            if (pending.Count > 0)
+            {
+                ScheduleWriteLocked(written ? WriteDelay : RetryDelay);
+            }
+        }
+    }
+
+    private void WriteNow(bool flushToDisk)
+    {
+        if (!WritePending(flushToDisk))
+        {
+            lock (pendingSync)
+            {
+                ScheduleWriteLocked(RetryDelay);
+            }
+        }
+    }
+
+    // Writes everything queued so far, including a batch another thread is still writing. Returns
+    // false when the events are still queued because the file could not be opened for writing.
+    private bool WritePending(bool flushToDisk)
+    {
+        lock (pendingSync)
+        {
+            if (pending.Count == 0 && !writing && !(flushToDisk && unsynced))
+            {
+                return true;
+            }
+        }
+
+        // O diretorio e compartilhado com outros processos: o mutex nomeado serializa escolher o
+        // arquivo, anexar e podar, para dois processos nao escolherem a mesma geracao de rollover,
+        // nao entrelacarem linhas e nao apagarem o arquivo que o outro esta anexando. Sem a posse do
+        // gate nada e gravado: os eventos esperam na fila e a operacao observada nao falha.
+        using var gate = AcquireFileGate();
+        if (gate is null)
+        {
+            return false;
+        }
+
+        lock (sync)
+        {
+            try
             {
                 Directory.CreateDirectory(logDirectory);
                 var path = GetWritablePath(DateTime.UtcNow);
@@ -559,13 +682,36 @@ public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
                     path,
                     FileMode.Append,
                     FileAccess.Write,
-                    FileShare.ReadWrite | FileShare.Delete,
-                    bufferSize: 4096,
-                    options: FileOptions.WriteThrough);
-                using var writer = new StreamWriter(stream, Utf8NoBom);
-                writer.WriteLine(line);
-                writer.Flush();
-                stream.Flush(flushToDisk: true);
+                    FileShare.ReadWrite | FileShare.Delete);
+                // Only an open file takes the batch, so a file that cannot be opened loses nothing.
+                string[] batch;
+                lock (pendingSync)
+                {
+                    batch = pending.ToArray();
+                    pending.Clear();
+                    writing = true;
+                }
+
+                try
+                {
+                    using var writer = new StreamWriter(stream, Utf8NoBom, leaveOpen: true);
+                    foreach (var line in batch)
+                    {
+                        writer.WriteLine(line);
+                    }
+
+                    writer.Flush();
+                    stream.Flush(flushToDisk);
+                }
+                finally
+                {
+                    lock (pendingSync)
+                    {
+                        writing = false;
+                        unsynced = !flushToDisk;
+                    }
+                }
+
                 // Retention only has to run when a write rolls over to another file: log files are
                 // created here and nowhere else, so nothing can age out between rollovers. The first
                 // write of a session prunes too, which enforces the limit at startup.
@@ -574,15 +720,15 @@ public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
                     lastWrittenPath = path;
                     PruneOldFiles();
                 }
+
+                return true;
+            }
+            catch (Exception exception)
+            {
+                System.Diagnostics.Trace.WriteLine($"BTHaven diagnostic logger write failed: {exception}");
+                return false;
             }
         }
-        catch (Exception exception)
-        {
-            System.Diagnostics.Trace.WriteLine($"BTHaven diagnostic logger write failed: {exception}");
-        }
-
-        System.Diagnostics.Trace.WriteLine(line);
-        PublishEntry(entry);
     }
 
     private void PublishEntry(DiagnosticLogEntry entry)
@@ -614,8 +760,8 @@ public sealed class TraceDiagnosticLogger : IWindowsDiagnosticLogger
         }
         catch (Exception exception)
         {
-            // Logging nunca pode falhar por causa do lock: sem o gate as escritas seguem apenas
-            // para o Trace (ver Write), nunca para o arquivo compartilhado.
+            // Logging nunca pode falhar por causa do lock: sem o gate os eventos seguem apenas
+            // para o Trace (ver WritePending), nunca para o arquivo compartilhado.
             System.Diagnostics.Trace.WriteLine($"BTHaven diagnostic logger could not open the cross-process write gate: {exception}");
             return null;
         }

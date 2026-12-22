@@ -44,6 +44,20 @@ public sealed class MediaAudioActionStateTests
     }
 
     [Fact]
+    public void A_target_without_a_windows_link_waits_instead_of_making_the_pc_call_the_phone()
+    {
+        var state = MediaAudioActionState.Resolve(
+            hasConfirmedTarget: true,
+            supportsMedia: false,
+            allowRediscovery: false,
+            disposed: false,
+            hasMediaLink: false);
+
+        Assert.Equal(MediaAudioActionKind.AwaitConnection, state.Kind);
+        Assert.False(state.Enabled);
+    }
+
+    [Fact]
     public void Unsupported_device_without_a_target_is_unavailable_and_disabled()
     {
         var state = MediaAudioActionState.Resolve(

@@ -1,3 +1,4 @@
+using BTHaven.Core.Devices;
 using BTHaven.Windows.Battery;
 
 namespace BTHaven.IntegrationTests;
@@ -25,40 +26,94 @@ public sealed class GattBatteryProviderTests
 
     [Fact]
     [Trait("Category", "Integration")]
-    public void Subscription_cleanup_detaches_and_disposes_each_resource_once()
+    public async Task A_phone_connected_only_over_classic_is_never_queried_over_gatt()
     {
-        var calls = new List<string>();
-        using var cleanup = new GattSubscriptionCleanup(
-            () => calls.Add("detach"),
-            () => calls.Add("characteristic"),
-            () => calls.Add("service"),
-            () => calls.Add("device"));
+        var radio = new FakeRadio(level: 80);
 
-        cleanup.Dispose();
-        cleanup.Dispose();
+        var state = await radio.Provider.GetBatteryAsync(Phone(classicConnected: true, bleConnected: false));
 
-        Assert.Equal(["detach", "characteristic", "service", "device"], calls);
+        Assert.Null(state.Percentage);
+        Assert.Empty(radio.Reads);
+        Assert.Empty(radio.Delays);
     }
+
     [Fact]
     [Trait("Category", "Integration")]
-    public void Unvisited_service_cleanup_disposes_each_resource_once()
+    public async Task A_settled_low_energy_link_is_read_without_waiting()
     {
-        var first = new DisposableResource();
-        var second = new DisposableResource();
-        var unvisited = new HashSet<DisposableResource> { first, second };
+        var radio = new FakeRadio(level: 80);
 
-        GattBatteryProvider.DisposeUnvisitedServices(unvisited);
-        GattBatteryProvider.DisposeUnvisitedServices(unvisited);
+        var state = await radio.Provider.GetBatteryAsync(Phone(
+            classicConnected: true,
+            bleConnected: true,
+            classicConnectedAt: DateTimeOffset.UtcNow.AddMinutes(-1)));
 
-        Assert.Equal(1, first.DisposeCount);
-        Assert.Equal(1, second.DisposeCount);
-        Assert.Empty(unvisited);
+        Assert.Equal(80, state.Percentage);
+        Assert.Equal(["ble"], radio.Reads);
+        Assert.Empty(radio.Delays);
     }
 
-    private sealed class DisposableResource : IDisposable
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task A_device_that_just_connected_is_read_only_after_the_link_settles()
     {
-        public int DisposeCount { get; private set; }
+        var radio = new FakeRadio(level: 80) { HoldDelays = true };
+        using var cancellation = new CancellationTokenSource();
 
-        public void Dispose() => DisposeCount++;
+        // The Classic link carries the audio, so its connection is what the read has to wait for.
+        var query = radio.Provider.GetBatteryAsync(
+            Phone(classicConnected: true, bleConnected: true, classicConnectedAt: DateTimeOffset.UtcNow),
+            cancellation.Token);
+
+        Assert.InRange(Assert.Single(radio.Delays), TimeSpan.FromSeconds(10), GattBatteryProvider.ConnectionSettleDelay);
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => query);
+        Assert.Empty(radio.Reads);
+    }
+
+    private static BluetoothDeviceModel Phone(
+        bool classicConnected,
+        bool bleConnected,
+        DateTimeOffset? classicConnectedAt = null) => new()
+    {
+        Id = "phone",
+        Name = "Phone",
+        IsConnected = classicConnected || bleConnected,
+        IsPresent = true,
+        Endpoints =
+        [
+            new BluetoothEndpointReference
+            {
+                Id = "classic",
+                Transport = BluetoothTransport.Classic,
+                IsConnected = classicConnected,
+                ConnectedAt = classicConnectedAt,
+            },
+            new BluetoothEndpointReference { Id = "ble", Transport = BluetoothTransport.LowEnergy, IsConnected = bleConnected },
+        ],
+    };
+
+    private sealed class FakeRadio
+    {
+        public FakeRadio(byte level)
+        {
+            Provider = new GattBatteryProvider(
+                logger: null,
+                (_, endpoint, _) =>
+                {
+                    Reads.Add(endpoint.Id);
+                    return Task.FromResult<byte?>(level);
+                },
+                (duration, cancellationToken) =>
+                {
+                    Delays.Add(duration);
+                    return HoldDelays ? Task.Delay(Timeout.Infinite, cancellationToken) : Task.CompletedTask;
+                });
+        }
+
+        public GattBatteryProvider Provider { get; }
+        public List<string> Reads { get; } = [];
+        public List<TimeSpan> Delays { get; } = [];
+        public bool HoldDelays { get; init; }
     }
 }

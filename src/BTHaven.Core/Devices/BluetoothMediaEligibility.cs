@@ -14,10 +14,39 @@ public static class BluetoothMediaEligibility
         ArgumentNullException.ThrowIfNull(model);
         return model.IsPaired
             && model.IsPresent
-            && model.IsConnected
+            && HasMediaLink(model)
             && (model.Category is BluetoothDeviceCategory.Smartphone
                 or BluetoothDeviceCategory.Headphones
                 or BluetoothDeviceCategory.Speaker
                 || model.Capabilities.HasFlag(BluetoothCapabilities.MediaAudio));
+    }
+
+    /// <summary>
+    /// Whether Windows holds the link that carries media audio. A phone also has a Low Energy
+    /// endpoint, and that one being up says nothing about A2DP.
+    /// </summary>
+    public static bool HasMediaLink(BluetoothDeviceModel model)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+
+        var hasClassic = false;
+        var hasLowEnergy = false;
+        foreach (var endpoint in model.Endpoints)
+        {
+            if (endpoint.Transport is BluetoothTransport.Classic or BluetoothTransport.DualMode)
+            {
+                hasClassic = true;
+                if (endpoint.IsConnected == true)
+                {
+                    return true;
+                }
+            }
+            else if (endpoint.Transport == BluetoothTransport.LowEnergy)
+            {
+                hasLowEnergy = true;
+            }
+        }
+
+        return !hasClassic && !hasLowEnergy && model.IsConnected;
     }
 }

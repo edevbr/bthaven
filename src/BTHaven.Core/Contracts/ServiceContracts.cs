@@ -25,6 +25,14 @@ public interface IBluetoothDeviceInspector
     Task<BluetoothDeviceInspectionSnapshot> InspectAsync(
         BluetoothDeviceModel device,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The same snapshot built from what Windows already holds: service lists come from its cache and
+    /// only for links that are already up, so the device is never called.
+    /// </summary>
+    Task<BluetoothDeviceInspectionSnapshot> InspectPassivelyAsync(
+        BluetoothDeviceModel device,
+        CancellationToken cancellationToken = default);
 }
 
 public interface IBatteryProvider

@@ -10,8 +10,17 @@ namespace BTHaven_App;
 internal sealed class MediaConnectionCoordinator(
     A2dpSinkService sink,
     A2dpAutoReconnectService reconnect,
-    IReadOnlyDictionary<string, BluetoothDeviceModel>? inventory = null) : IDisposable
+    IReadOnlyDictionary<string, BluetoothDeviceModel>? inventory = null,
+    Func<TimeSpan, CancellationToken, Task>? delayAsync = null) : IDisposable
 {
+    // Waits before each automatic open: the phone may still be bringing its profiles up.
+    private static readonly TimeSpan[] LinkOpenSchedule =
+        [TimeSpan.Zero, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10)];
+
+    private readonly Func<TimeSpan, CancellationToken, Task> delay = delayAsync ?? Task.Delay;
+    // Listened targets whose link is up and already had its automatic open, by link number.
+    private readonly Dictionary<string, long> openedLinks = new(StringComparer.OrdinalIgnoreCase);
+    private long linkNumber;
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly Dictionary<string, string> bindings = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> invalidated = new(StringComparer.OrdinalIgnoreCase);
@@ -203,9 +212,60 @@ internal sealed class MediaConnectionCoordinator(
         if (armedTargetId is not { } targetId || inventory is null) return;
         var connected = bindings.TryGetValue(targetId, out var deviceId)
             && inventory.TryGetValue(deviceId, out var device)
-            && device.IsConnected;
+            && BluetoothMediaEligibility.HasMediaLink(device);
         reconnect.ReportWindowsConnection(targetId, connected);
     }
+
+    // Windows connecting the phone does not open its audio: the PC has to. Each link is opened once,
+    // so audio that the user or the phone closed stays closed until the phone reconnects.
+    public async Task OpenLinkedAsync(CancellationToken cancellationToken)
+    {
+        if (inventory is null) return;
+
+        foreach (var (targetId, deviceId) in listening.ToArray())
+        {
+            if (!HasLink(deviceId))
+            {
+                openedLinks.Remove(targetId);
+                continue;
+            }
+
+            if (openedLinks.ContainsKey(targetId)) continue;
+            var link = ++linkNumber;
+            openedLinks[targetId] = link;
+            await OpenLinkAsync(targetId, deviceId, link, cancellationToken);
+        }
+    }
+
+    private async Task OpenLinkAsync(string targetId, string deviceId, long link, CancellationToken cancellationToken)
+    {
+        foreach (var wait in LinkOpenSchedule)
+        {
+            if (wait > TimeSpan.Zero) await delay(wait, cancellationToken);
+            await gate.WaitAsync(cancellationToken);
+            try
+            {
+                // Another device playing is never interrupted.
+                if (!openedLinks.TryGetValue(targetId, out var current) || current != link
+                    || !HasLink(deviceId) || sink.IsEnabled)
+                {
+                    return;
+                }
+
+                Bind(targetId, deviceId);
+                if (await sink.ConnectAsync(targetId, cancellationToken))
+                {
+                    ActiveDeviceId = deviceId;
+                    return;
+                }
+            }
+            finally { gate.Release(); }
+        }
+    }
+
+    private bool HasLink(string deviceId) => inventory is not null
+        && inventory.TryGetValue(deviceId, out var device)
+        && BluetoothMediaEligibility.SupportsMediaToggle(device);
 
     public async Task DisconnectAsync(string deviceId, CancellationToken cancellationToken)
     {

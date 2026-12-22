@@ -43,7 +43,6 @@ internal static class WindowsBluetoothDeviceObservationFactory
             IsPaired = WindowsDevicePropertyReader.Bool(properties, WindowsDevicePropertyNames.IsPaired) ?? previous.IsPaired,
             IsConnected = WindowsDevicePropertyReader.Bool(properties, WindowsDevicePropertyNames.IsConnected) ?? previous.IsConnected,
             IsPresent = WindowsDevicePropertyReader.Bool(properties, WindowsDevicePropertyNames.IsPresent) ?? previous.IsPresent,
-            Rssi = WindowsDevicePropertyReader.Int32(properties, WindowsDevicePropertyNames.SignalStrength) ?? previous.Rssi,
             Category = category == BluetoothDeviceCategory.Unknown ? previous.Category : category,
             Categories = categories.Length == 0 ? previous.Categories : categories,
             Capabilities = AddBatteryCapability(previous.Capabilities, properties),
@@ -96,7 +95,6 @@ internal static class WindowsBluetoothDeviceObservationFactory
             IsPaired = WindowsDevicePropertyReader.Bool(properties, WindowsDevicePropertyNames.IsPaired) ?? pairingState,
             IsConnected = WindowsDevicePropertyReader.Bool(properties, WindowsDevicePropertyNames.IsConnected),
             IsPresent = WindowsDevicePropertyReader.Bool(properties, WindowsDevicePropertyNames.IsPresent),
-            Rssi = WindowsDevicePropertyReader.Int32(properties, WindowsDevicePropertyNames.SignalStrength),
             Capabilities = capabilities,
             ObservedAt = DateTimeOffset.UtcNow,
         };

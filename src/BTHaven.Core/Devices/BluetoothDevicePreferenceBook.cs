@@ -9,7 +9,8 @@ namespace BTHaven.Core.Devices;
 public sealed class BluetoothDevicePreferenceBook
 {
     private const string FormatVersion = "v1";
-    private const int MaxDevices = 200;
+    // A LocalSettings value holds 8 KB of UTF-16 text (4,096 characters); the margin covers its overhead.
+    private const int MaxSerializedLength = 4_000;
     private const int MaxAliasLength = 60;
 
     private readonly Dictionary<string, BluetoothDevicePreference> entries;
@@ -54,13 +55,19 @@ public sealed class BluetoothDevicePreferenceBook
             // o formato serializado guarda, e a preferencia recem-salva poderia sumir no reinicio.
             // A vitima e sempre a ultima chave em ordem Ordinal entre as outras, nunca a que
             // acabou de ser escrita, e a escolha e determinista.
-            while (next.Count > MaxDevices)
+            var length = FormatVersion.Length + next.Sum(pair => FormatEntry(pair).Length);
+            foreach (var evicted in next
+                .Where(pair => !string.Equals(pair.Key, deviceId, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
+                .ToArray())
             {
-                var evicted = next.Keys
-                    .Where(key => !string.Equals(key, deviceId, StringComparison.OrdinalIgnoreCase))
-                    .OrderByDescending(key => key, StringComparer.OrdinalIgnoreCase)
-                    .First();
-                next.Remove(evicted);
+                if (length <= MaxSerializedLength)
+                {
+                    break;
+                }
+
+                next.Remove(evicted.Key);
+                length -= FormatEntry(evicted).Length;
             }
         }
 
@@ -83,20 +90,16 @@ public sealed class BluetoothDevicePreferenceBook
     {
         var builder = new System.Text.StringBuilder();
         builder.Append(FormatVersion);
-        foreach (var pair in entries
-            .OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
-            .Take(MaxDevices))
+        foreach (var pair in entries.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase))
         {
-            builder.Append('\n');
-            builder.Append(Encode(pair.Key));
-            builder.Append('\t');
-            builder.Append(FormatFlags(pair.Value));
-            builder.Append('\t');
-            builder.Append(Encode(pair.Value.Alias));
+            builder.Append(FormatEntry(pair));
         }
 
         return builder.ToString();
     }
+
+    private static string FormatEntry(KeyValuePair<string, BluetoothDevicePreference> pair) =>
+        $"\n{Encode(pair.Key)}\t{FormatFlags(pair.Value)}\t{Encode(pair.Value.Alias)}";
 
     /// <summary>
     /// Parses a stored value, tolerating anything unexpected: an unreadable entry is dropped and a
@@ -119,11 +122,6 @@ public sealed class BluetoothDevicePreferenceBook
         var parsed = new Dictionary<string, BluetoothDevicePreference>(StringComparer.OrdinalIgnoreCase);
         foreach (var line in lines.Skip(1))
         {
-            if (parsed.Count >= MaxDevices)
-            {
-                break;
-            }
-
             var fields = line.Split('\t');
             if (fields.Length < 2)
             {

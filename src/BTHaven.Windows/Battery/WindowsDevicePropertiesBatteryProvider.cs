@@ -71,7 +71,9 @@ public sealed class WindowsDevicePropertiesBatteryProvider : IBatteryProvider
                 // Busca direta pelo id: responde em milissegundos. O filtro AepId de FindAllAsync
                 // varre a enumeracao e levou ~50 s por endpoint numa medicao local, o que deixava
                 // a bateria em "Consultando" por mais de um minuto.
-                info = await DeviceInformation.CreateFromIdAsync(endpoint.Id, RequestedProperties, EndpointKind);
+                info = await DeviceInformation.CreateFromIdAsync(endpoint.Id, RequestedProperties, EndpointKind)
+                    .AsTask(cancellationToken)
+                    .ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {

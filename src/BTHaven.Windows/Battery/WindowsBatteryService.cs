@@ -7,16 +7,14 @@ namespace BTHaven.Windows.Battery;
 
 public sealed class WindowsBatteryService : IBatteryService, IAsyncDisposable
 {
-    private readonly GattBatteryProvider gattProvider;
     private readonly BatteryService service;
     private readonly IWindowsDiagnosticLogger logger;
 
     public WindowsBatteryService(IWindowsDiagnosticLogger? logger = null)
     {
         this.logger = logger ?? NullDiagnosticLogger.Instance;
-        gattProvider = new GattBatteryProvider(this.logger);
         service = new BatteryService(
-            [new WindowsDevicePropertiesBatteryProvider(this.logger), gattProvider],
+            [new WindowsDevicePropertiesBatteryProvider(this.logger), new GattBatteryProvider(this.logger)],
             (provider, exception) => this.logger.Error("Battery.ProviderFailed", exception, new Dictionary<string, object?>
             {
                 ["provider"] = provider,
@@ -29,10 +27,7 @@ public sealed class WindowsBatteryService : IBatteryService, IAsyncDisposable
                 ["source"] = state.Source,
                 ["confidence"] = state.Confidence.ToString(),
             }));
-        GattProvider = gattProvider;
     }
-
-    public GattBatteryProvider GattProvider { get; }
 
     public async Task<BatteryState> GetBatteryAsync(
         BluetoothDeviceModel device,
@@ -59,6 +54,6 @@ public sealed class WindowsBatteryService : IBatteryService, IAsyncDisposable
     public ValueTask DisposeAsync()
     {
         logger.Info("Battery.Service.Disposed");
-        return gattProvider.DisposeAsync();
+        return ValueTask.CompletedTask;
     }
 }

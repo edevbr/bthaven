@@ -30,10 +30,11 @@ public sealed partial class MainPage : Page
     private readonly TraceDiagnosticLogger logger;
     private readonly Dictionary<string, BluetoothDeviceModel> devices = new(StringComparer.OrdinalIgnoreCase);
     private readonly CancellationTokenSource lifetime = new();
-    private CancellationTokenSource? signalProbe;
     private readonly SemaphoreSlim refreshGate = new(1, 1);
     private readonly OperationLifetime operations = new();
     private readonly MediaConnectionCoordinator media;
+    private readonly AudioReceiverHost receiver;
+    private readonly A2dpTargetWatcher a2dpTargetWatcher;
     // Valor neutro do slider de volume remoto: usado quando nao existe leitura real
     // do dispositivo (mesmo valor inicial declarado em MainPage.xaml).
     private const double NeutralRemoteVolume = 0.5;
@@ -51,9 +52,6 @@ public sealed partial class MainPage : Page
     private bool isCompactLayout;
     private bool disposed;
     // Single-flight da escuta A2DP: um pedido durante uma rodada so marca mais uma, sem empilhar.
-    private bool listeningRefreshRunning;
-    private bool listeningRefreshPending;
-    private static readonly IReadOnlyDictionary<string, string> NoListeningDevices = new Dictionary<string, string>();
 
     public ObservableCollection<DeviceRowViewModel> Rows { get; } = [];
 
@@ -77,6 +75,13 @@ public sealed partial class MainPage : Page
         a2dpService.StateChanged += A2dpService_StateChanged;
         autoReconnectService = new A2dpAutoReconnectService(a2dpService, logger);
         media = new MediaConnectionCoordinator(a2dpService, autoReconnectService, devices);
+        receiver = new AudioReceiverHost(media, a2dpService.GetAvailableDevicesAsync, devices,
+            AppSettings.ReadAllowIncomingConnections, logger, lifetime.Token);
+        receiver.TargetsDiscovered += NoteA2dpDiscovery;
+        receiver.ListeningFailed += NoteA2dpFailure;
+        a2dpTargetWatcher = new A2dpTargetWatcher(logger);
+        a2dpTargetWatcher.TargetsChanged += () => DispatcherQueue.TryEnqueue(
+            () => _ = RunOperationAsync(receiver.RefreshListeningAsync));
         hfpService = new HfpPhoneTransportService(logger);
         remoteVolumeService = new WindowsRemoteVolumeService(logger);
         deviceInspector = new BluetoothDeviceInspector(
@@ -118,6 +123,9 @@ public sealed partial class MainPage : Page
         }
 
         loaded = true;
+        // The receiver comes up before the inventory: a phone connecting at logon needs a listener.
+        _ = RunOperationAsync(receiver.RefreshListeningAsync);
+        a2dpTargetWatcher.Start();
         await RefreshAsync();
         _ = RunOperationAsync(LoadActivityHistoryAsync);
         _ = RunOperationAsync(() => ConsumeDeviceChangesAsync(lifetime.Token));
@@ -141,6 +149,8 @@ public sealed partial class MainPage : Page
         {
             disposed = true;
             selectionEpoch++;
+            a2dpTargetWatcher.Dispose();
+            receiver.Dispose();
             a2dpService.StateChanged -= A2dpService_StateChanged;
             batteryTelemetry.Changed -= BatteryTelemetry_Changed;
             logger.EntryPublished -= OnLogEntryPublished;
@@ -199,7 +209,7 @@ public sealed partial class MainPage : Page
                 devices[device.Id] = device;
             }
             media.Prune(devices);
-            media.ReportArmedConnection();
+            _ = RunOperationAsync(receiver.DevicesChangedAsync);
             var selectedCapabilityChanged = previousSelectedDevice is not null
                 && devices.TryGetValue(previousSelectedDevice.Id, out var refreshedSelectedDevice)
                 && !DeviceCapabilityProvenance.IsSame(previousSelectedDevice, refreshedSelectedDevice);
@@ -309,7 +319,7 @@ public sealed partial class MainPage : Page
         // Os alvos A2DP acompanham o inventario relido: a escuta e reaplicada a cada refresh.
         if (!disposed)
         {
-            _ = RunOperationAsync(RefreshListeningAsync);
+            _ = RunOperationAsync(receiver.RefreshListeningAsync);
         }
     }
 
@@ -424,7 +434,7 @@ public sealed partial class MainPage : Page
         {
             devices.TryGetValue(change.DeviceId, out var previousDevice);
             devices[change.DeviceId] = change.Device;
-            media.ReportArmedConnection();
+            _ = RunOperationAsync(receiver.DevicesChangedAsync);
             var connectionProvenanceChanged = previousDevice is not null
                 && !DeviceCapabilityProvenance.IsSameConnection(previousDevice, change.Device);
             var capabilityProvenanceChanged = previousDevice is not null
@@ -497,6 +507,7 @@ public sealed partial class MainPage : Page
         if (change.Kind == BluetoothDeviceChangeKind.Removed)
         {
             batteryTelemetry.Prune(devices.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase));
+            _ = RunOperationAsync(receiver.DevicesChangedAsync);
         }
         else if (refreshChangedDeviceTelemetry && change.Device is not null)
         {
@@ -504,14 +515,14 @@ public sealed partial class MainPage : Page
         }
         if (listeningChanged)
         {
-            _ = RunOperationAsync(RefreshListeningAsync);
+            _ = RunOperationAsync(receiver.RefreshListeningAsync);
         }
     }
 
     private void A2dpService_StateChanged(MediaAudioSinkState state)
     {
         var targetId = a2dpService.DeviceId;
-        TrackFirstSignal(state, targetId);
+        receiver.TrackFirstSignal(state, targetId);
         if (!DispatcherQueue.TryEnqueue(() =>
             {
                 if (!disposed && media.ApplyState(state, targetId, devices))
@@ -524,105 +535,6 @@ public sealed partial class MainPage : Page
             logger.Warning("App.A2DP.StateChange.NotApplied");
         }
     }
-
-    // Mede o silencio entre Opened e o primeiro som (so log); qualquer outro estado cancela a medicao.
-    private void TrackFirstSignal(MediaAudioSinkState state, string? targetId)
-    {
-        var next = state == MediaAudioSinkState.Opened && !disposed ? new CancellationTokenSource() : null;
-        Interlocked.Exchange(ref signalProbe, next)?.Cancel();
-        if (next is not null)
-        {
-            _ = AudioSignalProbe.RunAsync(logger, targetId, next.Token);
-        }
-    }
-
-    // Mantem o receptor A2DP pronto para conexoes iniciadas pelo celular: cada alvo emparelhado fica
-    // escutando, e o mapa alvo -> dispositivo deixa o coordenador reconhecer quem abriu a conexao.
-    private async Task RefreshListeningAsync()
-    {
-        if (listeningRefreshRunning)
-        {
-            listeningRefreshPending = true;
-            return;
-        }
-
-        listeningRefreshRunning = true;
-        try
-        {
-            do
-            {
-                listeningRefreshPending = false;
-                await ApplyListeningAsync();
-            }
-            while (listeningRefreshPending && !disposed);
-        }
-        finally
-        {
-            listeningRefreshRunning = false;
-        }
-    }
-
-    private async Task ApplyListeningAsync()
-    {
-        var enabled = AppSettings.ReadAllowIncomingConnections();
-        try
-        {
-            if (!enabled)
-            {
-                await media.SetListeningAsync([], NoListeningDevices, lifetime.Token);
-                LogListeningApplied(enabled, targets: 0, mapped: 0);
-                return;
-            }
-
-            var targets = await a2dpService.GetAvailableDevicesAsync(lifetime.Token);
-            NoteA2dpDiscovery(targets.Count);
-            var targetDevices = MapListeningTargets(targets);
-            await media.SetListeningAsync(targets.Select(target => target.Id).ToArray(), targetDevices, lifetime.Token);
-            LogListeningApplied(enabled, targets.Count, targetDevices.Count);
-        }
-        catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
-        {
-        }
-        catch (Exception exception)
-        {
-            NoteA2dpFailure(exception);
-            logger.Error("App.A2DP.Listening.Failed", exception, new Dictionary<string, object?>
-            {
-                ["enabled"] = enabled,
-            });
-        }
-    }
-
-    // So um par unico dispositivo <-> alvo e mapeado: um alvo casado por varios dispositivos continua
-    // escutado, mas sem dono, e o coordenador nao o atribui a ninguem.
-    private Dictionary<string, string> MapListeningTargets(IReadOnlyList<RemoteAudioDeviceInfo> targets)
-    {
-        var matchesByDevice = devices.Values
-            .Select(device => (device.Id, Targets: BluetoothDeviceCorrelation.FindMatches(device, targets)))
-            .ToArray();
-        var devicesPerTarget = matchesByDevice
-            .SelectMany(entry => entry.Targets)
-            .GroupBy(target => target.Id, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(group => group.Key, group => group.Count(), StringComparer.OrdinalIgnoreCase);
-        var targetDevices = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (deviceId, matches) in matchesByDevice)
-        {
-            if (matches.Length == 1 && devicesPerTarget[matches[0].Id] == 1)
-            {
-                targetDevices[matches[0].Id] = deviceId;
-            }
-        }
-        return targetDevices;
-    }
-
-    private void LogListeningApplied(bool enabled, int targets, int mapped) =>
-        logger.Info("App.A2DP.Listening.Applied", new Dictionary<string, object?>
-        {
-            ["enabled"] = enabled,
-            ["targets"] = targets,
-            ["mapped"] = mapped,
-        });
-
 
     private void DeviceList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -1143,11 +1055,13 @@ public sealed partial class MainPage : Page
             hasConfirmedTarget: selectedA2dpDeviceId is not null,
             supportsMedia: device is not null && DeviceRowViewModel.SupportsMediaToggle(device),
             allowRediscovery: allowRediscovery,
+            hasMediaLink: device is not null && BluetoothMediaEligibility.HasMediaLink(device),
             disposed: disposed);
         MediaAudioButton.Content = state.Kind switch
         {
             MediaAudioActionKind.Activate => "Ativar áudio do smartphone",
             MediaAudioActionKind.Rediscover => "Reconsultar alvo A2DP",
+            MediaAudioActionKind.AwaitConnection => "Conecte o celular pelo Bluetooth",
             _ => "Áudio A2DP indisponível para este dispositivo",
         };
         MediaAudioButton.IsEnabled = state.Enabled;

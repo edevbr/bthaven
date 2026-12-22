@@ -92,4 +92,45 @@ public sealed class BluetoothDeviceCategoryTextTests
         // name names more than one category.
         Assert.Equal(expected, BluetoothDeviceCategoryText.FromDeviceName(text));
     }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void Device_name_guess_is_unknown_for_blank_text(string text)
+    {
+        Assert.Equal(BluetoothDeviceCategory.Unknown, BluetoothDeviceCategoryText.FromDeviceName(text));
+    }
+
+    [Theory]
+    [InlineData("Headphones", BluetoothDeviceCategory.Headphones)]
+    [InlineData("Wireless Headset", BluetoothDeviceCategory.Headphones)]
+    [InlineData("Earbuds Pro", BluetoothDeviceCategory.Headphones)]
+    [InlineData("Portable Speaker", BluetoothDeviceCategory.Speaker)]
+    [InlineData("Audio.Hifi", BluetoothDeviceCategory.Speaker)]
+    [InlineData("Smartphone", BluetoothDeviceCategory.Smartphone)]
+    [InlineData("Phone", BluetoothDeviceCategory.Smartphone)]
+    [InlineData("Mobile device", BluetoothDeviceCategory.Smartphone)]
+    [InlineData("Keypad", BluetoothDeviceCategory.Keyboard)]
+    [InlineData("Game Controller", BluetoothDeviceCategory.Controller)]
+    [InlineData("Peripheral", BluetoothDeviceCategory.Peripheral)]
+    [InlineData("Printer", BluetoothDeviceCategory.Unknown)]
+    [InlineData("HEADSET", BluetoothDeviceCategory.Headphones)]
+    public void Device_name_guess_maps_each_keyword_group_to_its_category(string text, BluetoothDeviceCategory expected)
+    {
+        Assert.Equal(expected, BluetoothDeviceCategoryText.FromDeviceName(text));
+    }
+
+    [Theory]
+    [InlineData("phone headset", BluetoothDeviceCategory.Headphones)]
+    [InlineData("audio phone", BluetoothDeviceCategory.Speaker)]
+    [InlineData("mobile mouse", BluetoothDeviceCategory.Smartphone)]
+    [InlineData("mouse keyboard", BluetoothDeviceCategory.Mouse)]
+    [InlineData("keyboard controller", BluetoothDeviceCategory.Keyboard)]
+    [InlineData("controller peripheral", BluetoothDeviceCategory.Controller)]
+    public void Device_name_guess_prefers_the_earlier_group_when_several_keywords_match(
+        string text,
+        BluetoothDeviceCategory expected)
+    {
+        Assert.Equal(expected, BluetoothDeviceCategoryText.FromDeviceName(text));
+    }
 }

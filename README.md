@@ -184,6 +184,9 @@ Known limitations:
   (see [`docs/limitations.md`](docs/limitations.md)).
 - Probe results are machine- and device-dependent: a probe can prove an API path on one machine, not universal
   compatibility.
+- Device identity: a Bluetooth address is accepted only as exactly 12 hexadecimal digits (optional `:` or `-`
+  separators). A malformed address falls back to the endpoint identity, so unrelated devices sharing the same
+  malformed value stay separate. Container IDs take precedence.
 
 Raw probe and test output can contain device names, IDs, Bluetooth addresses, phone numbers and endpoint names.
 Redact those values before publishing logs in a public issue.

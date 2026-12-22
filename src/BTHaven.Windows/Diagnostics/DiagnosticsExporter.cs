@@ -304,132 +304,181 @@ public sealed class DiagnosticsExporter
         };
     }
 
-    private static object SanitizeInspection(BluetoothDeviceInspectionSnapshot snapshot, DiagnosticPseudonymMap pseudonyms)
+    internal static object SanitizeInspection(BluetoothDeviceInspectionSnapshot snapshot, DiagnosticPseudonymMap pseudonyms)
     {
         return new
         {
             deviceId = pseudonyms.Redact(snapshot.DeviceId),
-            name = "<redacted>",
+            name = Redacted,
             containerId = pseudonyms.Redact(snapshot.ContainerId),
-            manufacturer = snapshot.Manufacturer is null ? null : "<redacted>",
-            model = snapshot.Model is null ? null : "<redacted>",
-            address = "<redacted>",
+            manufacturer = RedactIfPresent(snapshot.Manufacturer),
+            model = RedactIfPresent(snapshot.Model),
+            address = Redacted,
             classOfDevice = snapshot.ClassOfDevice,
             connectionStatus = snapshot.ConnectionStatus,
             paired = snapshot.IsPaired,
             connected = snapshot.IsConnected,
             present = snapshot.IsPresent,
             rssi = snapshot.Rssi,
-            hostName = snapshot.HostName is null ? null : "<redacted>",
+            hostName = RedactIfPresent(snapshot.HostName),
             securePairing = snapshot.WasSecureConnectionUsedForPairing,
             transport = snapshot.Transport.ToString(),
             observedAt = snapshot.ObservedAt,
             properties = snapshot.DeviceProperties.Select(property => SanitizeProperty(property, pseudonyms)).ToArray(),
-            endpoints = snapshot.Endpoints.Select(endpoint => new
-            {
-                id = pseudonyms.Redact(endpoint.Id),
-                kind = endpoint.Kind,
-                name = "<redacted>",
-                transport = endpoint.Transport.ToString(),
-                source = endpoint.Source,
-                containerId = pseudonyms.Redact(endpoint.ContainerId),
-                address = "<redacted>",
-                manufacturer = endpoint.Manufacturer is null ? null : "<redacted>",
-                model = endpoint.Model is null ? null : "<redacted>",
-                rssi = endpoint.Rssi,
-                paired = endpoint.IsPaired,
-                connected = endpoint.IsConnected,
-                present = endpoint.IsPresent,
-                protocolId = endpoint.ProtocolId,
-                status = endpoint.Status,
-                observedAt = endpoint.ObservedAt,
-                hResult = endpoint.HResult,
-                message = endpoint.Message is null ? null : "<redacted>",
-                properties = endpoint.Properties.Select(property => SanitizeProperty(property, pseudonyms)).ToArray(),
-            }).ToArray(),
-            battery = snapshot.BatteryObservations.Select(observation => new
-            {
-                source = observation.Source,
-                status = observation.Status,
-                percentage = observation.Percentage,
-                charging = observation.IsCharging,
-                confidence = observation.Confidence.ToString(),
-                observedAt = observation.ObservedAt,
-                hResult = observation.HResult,
-                message = observation.Message is null ? null : "<redacted>",
-            }).ToArray(),
-            profiles = snapshot.ProfileObservations.Select(profile => new
-            {
-                profile = profile.Profile,
-                source = profile.Source,
-                status = profile.Status,
-                deviceId = pseudonyms.Redact(profile.DeviceId),
-                observedAt = profile.ObservedAt,
-                hResult = profile.HResult,
-                message = profile.Message is null ? null : "<redacted>",
-            }).ToArray(),
-            remoteVolume = snapshot.RemoteVolume is null ? null : new
-            {
-                availability = snapshot.RemoteVolume.Availability.ToString(),
-                source = snapshot.RemoteVolume.Source,
-                level = snapshot.RemoteVolume.Level,
-                observedAt = snapshot.RemoteVolume.ObservedAt,
-                hResult = snapshot.RemoteVolume.HResult,
-                message = snapshot.RemoteVolume.Message is null ? null : "<redacted>",
-            },
-            gatt = snapshot.GattServices.Select(service => new
-            {
-                uuid = service.Uuid,
-                attributeHandle = service.AttributeHandle,
-                status = service.Status,
-                source = service.Source,
-                observedAt = service.ObservedAt,
-                hResult = service.HResult,
-                message = service.Message is null ? null : "<redacted>",
-                characteristics = service.Characteristics.Select(characteristic => new
-                {
-                    uuid = characteristic.Uuid,
-                    attributeHandle = characteristic.AttributeHandle,
-                    properties = characteristic.Properties,
-                    userDescription = characteristic.UserDescription is null ? null : "<redacted>",
-                    status = characteristic.Status,
-                    descriptorStatus = characteristic.DescriptorStatus,
-                    source = characteristic.Source,
-                    observedAt = characteristic.ObservedAt,
-                    hResult = characteristic.HResult,
-                    message = characteristic.Message is null ? null : "<redacted>",
-                    descriptors = characteristic.Descriptors.Select(descriptor => new
-                    {
-                        uuid = descriptor.Uuid,
-                        attributeHandle = descriptor.AttributeHandle,
-                        source = descriptor.Source,
-                        observedAt = descriptor.ObservedAt,
-                        hResult = descriptor.HResult,
-                        message = descriptor.Message is null ? null : "<redacted>",
-                    }).ToArray(),
-                }).ToArray(),
-            }).ToArray(),
-            rfcomm = snapshot.RfcommServices.Select(service => new
-            {
-                serviceId = service.ServiceId,
-                knownName = service.KnownName is null ? null : "<redacted>",
-                deviceId = pseudonyms.Redact(service.DeviceId),
-                source = service.Source,
-                status = service.Status,
-                observedAt = service.ObservedAt,
-                hResult = service.HResult,
-                message = service.Message is null ? null : "<redacted>",
-            }).ToArray(),
-            diagnostics = snapshot.Diagnostics.Select(diagnostic => new
-            {
-                operation = diagnostic.Operation,
-                source = diagnostic.Source,
-                status = diagnostic.Status,
-                hResult = diagnostic.HResult,
-                exceptionType = diagnostic.ExceptionType,
-                message = diagnostic.Message is null ? null : "<redacted>",
-                observedAt = diagnostic.ObservedAt,
-            }).ToArray(),
+            endpoints = snapshot.Endpoints.Select(endpoint => SanitizeInspectionEndpoint(endpoint, pseudonyms)).ToArray(),
+            battery = snapshot.BatteryObservations.Select(SanitizeBatteryObservation).ToArray(),
+            profiles = snapshot.ProfileObservations.Select(profile => SanitizeProfileObservation(profile, pseudonyms)).ToArray(),
+            remoteVolume = snapshot.RemoteVolume is null ? null : SanitizeRemoteVolume(snapshot.RemoteVolume),
+            gatt = snapshot.GattServices.Select(SanitizeGattService).ToArray(),
+            rfcomm = snapshot.RfcommServices.Select(service => SanitizeRfcommService(service, pseudonyms)).ToArray(),
+            diagnostics = snapshot.Diagnostics.Select(SanitizeInspectionDiagnostic).ToArray(),
+        };
+    }
+
+    private const string Redacted = "<redacted>";
+
+    private static string? RedactIfPresent(string? value) => value is null ? null : Redacted;
+
+    private static object SanitizeInspectionEndpoint(BluetoothEndpointInspection endpoint, DiagnosticPseudonymMap pseudonyms)
+    {
+        return new
+        {
+            id = pseudonyms.Redact(endpoint.Id),
+            kind = endpoint.Kind,
+            name = Redacted,
+            transport = endpoint.Transport.ToString(),
+            source = endpoint.Source,
+            containerId = pseudonyms.Redact(endpoint.ContainerId),
+            address = Redacted,
+            manufacturer = RedactIfPresent(endpoint.Manufacturer),
+            model = RedactIfPresent(endpoint.Model),
+            rssi = endpoint.Rssi,
+            paired = endpoint.IsPaired,
+            connected = endpoint.IsConnected,
+            present = endpoint.IsPresent,
+            protocolId = endpoint.ProtocolId,
+            status = endpoint.Status,
+            observedAt = endpoint.ObservedAt,
+            hResult = endpoint.HResult,
+            message = RedactIfPresent(endpoint.Message),
+            properties = endpoint.Properties.Select(property => SanitizeProperty(property, pseudonyms)).ToArray(),
+        };
+    }
+
+    private static object SanitizeBatteryObservation(BluetoothBatteryObservation observation)
+    {
+        return new
+        {
+            source = observation.Source,
+            status = observation.Status,
+            percentage = observation.Percentage,
+            charging = observation.IsCharging,
+            confidence = observation.Confidence.ToString(),
+            observedAt = observation.ObservedAt,
+            hResult = observation.HResult,
+            message = RedactIfPresent(observation.Message),
+        };
+    }
+
+    private static object SanitizeProfileObservation(BluetoothProfileObservation profile, DiagnosticPseudonymMap pseudonyms)
+    {
+        return new
+        {
+            profile = profile.Profile,
+            source = profile.Source,
+            status = profile.Status,
+            deviceId = pseudonyms.Redact(profile.DeviceId),
+            observedAt = profile.ObservedAt,
+            hResult = profile.HResult,
+            message = RedactIfPresent(profile.Message),
+        };
+    }
+
+    private static object SanitizeRemoteVolume(RemoteVolumeStatus remoteVolume)
+    {
+        return new
+        {
+            availability = remoteVolume.Availability.ToString(),
+            source = remoteVolume.Source,
+            level = remoteVolume.Level,
+            observedAt = remoteVolume.ObservedAt,
+            hResult = remoteVolume.HResult,
+            message = RedactIfPresent(remoteVolume.Message),
+        };
+    }
+
+    private static object SanitizeGattService(BluetoothGattServiceInspection service)
+    {
+        return new
+        {
+            uuid = service.Uuid,
+            attributeHandle = service.AttributeHandle,
+            status = service.Status,
+            source = service.Source,
+            observedAt = service.ObservedAt,
+            hResult = service.HResult,
+            message = RedactIfPresent(service.Message),
+            characteristics = service.Characteristics.Select(SanitizeGattCharacteristic).ToArray(),
+        };
+    }
+
+    private static object SanitizeGattCharacteristic(BluetoothGattCharacteristicInspection characteristic)
+    {
+        return new
+        {
+            uuid = characteristic.Uuid,
+            attributeHandle = characteristic.AttributeHandle,
+            properties = characteristic.Properties,
+            userDescription = RedactIfPresent(characteristic.UserDescription),
+            status = characteristic.Status,
+            descriptorStatus = characteristic.DescriptorStatus,
+            source = characteristic.Source,
+            observedAt = characteristic.ObservedAt,
+            hResult = characteristic.HResult,
+            message = RedactIfPresent(characteristic.Message),
+            descriptors = characteristic.Descriptors.Select(SanitizeGattDescriptor).ToArray(),
+        };
+    }
+
+    private static object SanitizeGattDescriptor(BluetoothGattDescriptorInspection descriptor)
+    {
+        return new
+        {
+            uuid = descriptor.Uuid,
+            attributeHandle = descriptor.AttributeHandle,
+            source = descriptor.Source,
+            observedAt = descriptor.ObservedAt,
+            hResult = descriptor.HResult,
+            message = RedactIfPresent(descriptor.Message),
+        };
+    }
+
+    private static object SanitizeRfcommService(BluetoothRfcommServiceInspection service, DiagnosticPseudonymMap pseudonyms)
+    {
+        return new
+        {
+            serviceId = service.ServiceId,
+            knownName = RedactIfPresent(service.KnownName),
+            deviceId = pseudonyms.Redact(service.DeviceId),
+            source = service.Source,
+            status = service.Status,
+            observedAt = service.ObservedAt,
+            hResult = service.HResult,
+            message = RedactIfPresent(service.Message),
+        };
+    }
+
+    private static object SanitizeInspectionDiagnostic(BluetoothInspectionDiagnostic diagnostic)
+    {
+        return new
+        {
+            operation = diagnostic.Operation,
+            source = diagnostic.Source,
+            status = diagnostic.Status,
+            hResult = diagnostic.HResult,
+            exceptionType = diagnostic.ExceptionType,
+            message = RedactIfPresent(diagnostic.Message),
+            observedAt = diagnostic.ObservedAt,
         };
     }
 

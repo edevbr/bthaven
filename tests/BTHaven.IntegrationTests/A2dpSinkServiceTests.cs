@@ -421,6 +421,109 @@ public sealed class A2dpSinkServiceTests
         Assert.Single(factory.CreatedFor("phone-b"));
     }
 
+    [Fact]
+    public async Task Connect_rejects_blank_device_id_before_touching_the_factory()
+    {
+        var factoryCalls = 0;
+        await using var service = new A2dpSinkService(_ =>
+        {
+            factoryCalls++;
+            return null;
+        });
+
+        await Assert.ThrowsAsync<ArgumentException>(async () => await service.ConnectAsync(" "));
+
+        Assert.Equal(0, factoryCalls);
+        Assert.Equal(MediaAudioSinkState.Disabled, service.State);
+    }
+
+    [Fact]
+    public async Task Connect_with_an_already_cancelled_token_throws_without_creating_a_connection()
+    {
+        var factoryCalls = 0;
+        await using var service = new A2dpSinkService(_ =>
+        {
+            factoryCalls++;
+            return null;
+        });
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+
+        await Assert.ThrowsAsync<OperationCanceledException>(
+            async () => await service.ConnectAsync("selector-a", cancellation.Token));
+
+        Assert.Equal(0, factoryCalls);
+    }
+
+    [Fact]
+    public async Task Connect_fails_when_the_factory_cannot_create_a_connection()
+    {
+        await using var service = new A2dpSinkService(_ => null);
+
+        var opened = await service.ConnectAsync("selector-missing");
+
+        Assert.False(opened);
+        Assert.Equal(MediaAudioSinkState.Failed, service.State);
+        Assert.Null(service.DeviceId);
+        Assert.False(service.IsEnabled);
+    }
+
+    [Fact]
+    public async Task Start_failure_is_reported_as_failed_and_disposes_the_candidate()
+    {
+        var connection = new FakeConnection(
+            "selector-start-fail",
+            startFailure: new InvalidOperationException("start failed"));
+        await using var service = CreateService(connection);
+
+        var opened = await service.ConnectAsync(connection.DeviceId);
+
+        Assert.False(opened);
+        Assert.Equal(MediaAudioSinkState.Failed, service.State);
+        Assert.Null(service.DeviceId);
+        Assert.Equal(1, connection.DisposeCount);
+    }
+
+    [Fact]
+    public async Task Connection_that_is_already_closed_after_open_finishes_disabled_and_is_disposed()
+    {
+        var connection = new FakeConnection("selector-closed", stateAfterOpen: AudioPlaybackConnectionState.Closed);
+        await using var service = CreateService(connection);
+
+        var opened = await service.ConnectAsync(connection.DeviceId);
+
+        Assert.False(opened);
+        Assert.Equal(MediaAudioSinkState.Disabled, service.State);
+        Assert.Null(service.DeviceId);
+        Assert.False(service.IsEnabled);
+        Assert.Equal(1, connection.DisposeCount);
+    }
+
+    [Fact]
+    public async Task Successful_connect_reports_each_state_transition_and_keeps_the_connection()
+    {
+        var connection = new FakeConnection("selector-ok");
+        await using var service = CreateService(connection);
+        var states = new List<MediaAudioSinkState>();
+        service.StateChanged += states.Add;
+
+        var opened = await service.ConnectAsync(connection.DeviceId);
+
+        Assert.True(opened);
+        Assert.Equal(
+            [
+                MediaAudioSinkState.Starting,
+                MediaAudioSinkState.Started,
+                MediaAudioSinkState.Opening,
+                MediaAudioSinkState.Opened,
+                MediaAudioSinkState.Opened,
+            ],
+            states);
+        Assert.Equal(MediaAudioSinkState.Opened, service.State);
+        Assert.Equal(connection.DeviceId, service.DeviceId);
+        Assert.Equal(0, connection.DisposeCount);
+    }
+
     private static A2dpSinkService CreateService(params FakeConnection[] connections)
     {
         var byId = connections.ToDictionary(connection => connection.DeviceId, StringComparer.Ordinal);
@@ -619,6 +722,8 @@ public sealed class A2dpSinkServiceTests
         private readonly AudioPlaybackConnectionOpenResultStatus openStatus;
         // Success returned while State is still Closed; the test raises Opened afterwards.
         private readonly bool reportsOpenedLate;
+        private readonly Exception? startFailure;
+        private readonly AudioPlaybackConnectionState stateAfterOpen;
         private Action<IA2dpConnection>? stateChanged;
         private Action<IA2dpConnection>? historicalStateChanged;
 
@@ -626,12 +731,16 @@ public sealed class A2dpSinkServiceTests
             string deviceId,
             bool waitForOpen = false,
             AudioPlaybackConnectionOpenResultStatus openStatus = AudioPlaybackConnectionOpenResultStatus.Success,
-            bool reportsOpenedLate = false)
+            bool reportsOpenedLate = false,
+            Exception? startFailure = null,
+            AudioPlaybackConnectionState stateAfterOpen = AudioPlaybackConnectionState.Opened)
         {
             DeviceId = deviceId;
             this.waitForOpen = waitForOpen;
             this.openStatus = openStatus;
             this.reportsOpenedLate = reportsOpenedLate;
+            this.startFailure = startFailure;
+            this.stateAfterOpen = stateAfterOpen;
         }
 
         public string DeviceId { get; }
@@ -653,7 +762,7 @@ public sealed class A2dpSinkServiceTests
         public Task StartAsync()
         {
             StartCount++;
-            return Task.CompletedTask;
+            return startFailure is null ? Task.CompletedTask : Task.FromException(startFailure);
         }
 
         public async Task<AudioPlaybackConnectionOpenResultStatus> OpenAsync()
@@ -667,7 +776,7 @@ public sealed class A2dpSinkServiceTests
 
             if (openStatus == AudioPlaybackConnectionOpenResultStatus.Success && !reportsOpenedLate)
             {
-                State = AudioPlaybackConnectionState.Opened;
+                State = stateAfterOpen;
                 stateChanged?.Invoke(this);
             }
 

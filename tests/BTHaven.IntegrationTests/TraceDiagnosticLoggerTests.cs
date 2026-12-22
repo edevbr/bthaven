@@ -607,6 +607,65 @@ public sealed class TraceDiagnosticLoggerTests
         }
     }
 
+    [Fact]
+    [Trait("Category", "Integration")]
+    public void Keeps_only_the_newest_forty_log_files_and_never_prunes_the_active_one()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "bthaven-logger-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            for (var index = 0; index < 45; index++)
+            {
+                var path = Path.Combine(directory, $"bthaven-2001{index / 28 + 1:00}{index % 28 + 1:00}.jsonl");
+                File.WriteAllText(path, "{}" + Environment.NewLine);
+                File.SetLastWriteTimeUtc(path, new DateTime(2001, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddDays(index));
+            }
+
+            var logger = new TraceDiagnosticLogger(directory);
+            for (var index = 0; index < 20; index++)
+            {
+                logger.Info("Test.Prune", new Dictionary<string, object?> { ["index"] = index });
+            }
+
+            Assert.Equal(40, LogFiles(directory).Length);
+            Assert.Equal(20, logger.ReadRecent(1000).Count(line => line.Contains("Test.Prune", StringComparison.Ordinal)));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(1, new string[0])]
+    [InlineData(2, new[] { "c2" })]
+    [InlineData(4, new[] { "b2", "c1", "c2" })]
+    [InlineData(100, new[] { "a1", "a2", "b1", "b2", "c1", "c2" })]
+    [Trait("Category", "Integration")]
+    public void ReadRecent_returns_the_newest_lines_across_files_in_file_name_order(int maxLines, string[] expectedOlderLines)
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "bthaven-logger-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            File.WriteAllLines(Path.Combine(directory, "bthaven-20260101.jsonl"), ["a1", "", "a2"]);
+            File.WriteAllLines(Path.Combine(directory, "bthaven-20260102.jsonl"), ["b1", "   ", "b2"]);
+            File.WriteAllLines(Path.Combine(directory, "bthaven-20260103.jsonl"), ["c1", "c2", ""]);
+            // The constructor appends Logging.SessionStarted to today's file, which sorts after the seeded ones.
+            var logger = new TraceDiagnosticLogger(directory);
+
+            var lines = logger.ReadRecent(maxLines);
+
+            Assert.Contains("Logging.SessionStarted", lines[^1], StringComparison.Ordinal);
+            Assert.Equal(expectedOlderLines, lines.Take(lines.Count - 1));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     private static string[] LogFiles(string directory) =>
         Directory.GetFiles(directory, "bthaven-*.jsonl");
 }

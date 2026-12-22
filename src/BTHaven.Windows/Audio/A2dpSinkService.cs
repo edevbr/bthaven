@@ -196,99 +196,14 @@ public sealed class A2dpSinkService : IMediaAudioSink, IA2dpReconnectSink, IAsyn
         });
 
         await lifecycleGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        IA2dpConnection? candidate = null;
-        Action<IA2dpConnection>? candidateStateChanged = null;
-        var candidateGeneration = 0L;
+        var attempt = new ConnectAttempt();
         try
         {
-            CancelPendingRefresh();
-            DisconnectCurrent();
-            // Fresh-object policy: the listener for this target gives way to the candidate below.
-            RemoveListener(requestedDeviceId, "connecting");
-            lock (sync)
-            {
-                candidateGeneration = ++generation;
-            }
-            candidate = connectionFactory(requestedDeviceId);
-            if (candidate is null)
-            {
-                SetState(MediaAudioSinkState.Failed, null);
-                logger.Warning("A2DP.Connection.Unavailable", new Dictionary<string, object?>
-                {
-                    ["deviceId"] = requestedDeviceId,
-                    ["reason"] = "TryCreateFromId returned null",
-                });
-                return false;
-            }
-
-            candidateStateChanged = sender => OnStateChanged(sender, candidateGeneration);
-            lock (sync)
-            {
-                connection = candidate;
-                connectionStateChanged = candidateStateChanged;
-                connectionTargetId = requestedDeviceId;
-                openingGeneration = candidateGeneration;
-            }
-            candidate.StateChanged += candidateStateChanged;
-            SetState(MediaAudioSinkState.Starting, requestedDeviceId);
-            logger.Debug("A2DP.Connection.Starting", new Dictionary<string, object?>
-            {
-                ["deviceId"] = requestedDeviceId,
-                ["state"] = candidate.State.ToString(),
-            });
-            var openStartedAt = Stopwatch.GetTimestamp();
-            await candidate.StartAsync().ConfigureAwait(false);
-            SetState(MediaAudioSinkState.Started, requestedDeviceId);
-            SetState(MediaAudioSinkState.Opening, requestedDeviceId);
-            var openStatus = await candidate.OpenAsync().ConfigureAwait(false);
-            logger.Info("A2DP.Connection.OpenResult", new Dictionary<string, object?>
-            {
-                ["deviceId"] = requestedDeviceId,
-                ["status"] = openStatus.ToString(),
-                ["state"] = candidate.State.ToString(),
-                ["elapsedMs"] = ElapsedMilliseconds(openStartedAt),
-            });
-            cancellationToken.ThrowIfCancellationRequested();
-            if (openStatus != AudioPlaybackConnectionOpenResultStatus.Success)
-            {
-                SetState(MediaAudioSinkState.Failed, null);
-                return false;
-            }
-
-            if (!await WaitForOpenedStateAsync(candidate).ConfigureAwait(false))
-            {
-                SetState(MediaAudioSinkState.Disabled, null);
-                return false;
-            }
-
-            lock (sync)
-            {
-                if (!ReferenceEquals(connection, candidate) || generation != candidateGeneration)
-                {
-                    return false;
-                }
-
-                state = MediaAudioSinkState.Opened;
-                deviceId = requestedDeviceId;
-            }
-            logger.Info("A2DP.Connection.Opened", new Dictionary<string, object?>
-            {
-                ["deviceId"] = requestedDeviceId,
-                ["state"] = candidate.State.ToString(),
-                ["audioPath"] = "Windows system playback endpoint",
-            });
-            StateChanged?.Invoke(MediaAudioSinkState.Opened);
-            candidate = null;
-            candidateStateChanged = null;
-            ScheduleRefresh(requestedDeviceId, candidateGeneration);
-            return true;
+            return await OpenCandidateAsync(requestedDeviceId, attempt, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            if (candidate is null || IsCurrent(candidate, candidateGeneration))
-            {
-                SetState(MediaAudioSinkState.Failed, null);
-            }
+            FailIfCurrent(attempt);
             logger.Info("A2DP.Connection.Cancelled", new Dictionary<string, object?>
             {
                 ["deviceId"] = requestedDeviceId,
@@ -297,10 +212,7 @@ public sealed class A2dpSinkService : IMediaAudioSink, IA2dpReconnectSink, IAsyn
         }
         catch (Exception exception)
         {
-            if (candidate is null || IsCurrent(candidate, candidateGeneration))
-            {
-                SetState(MediaAudioSinkState.Failed, null);
-            }
+            FailIfCurrent(attempt);
             logger.Error("A2DP.Connection.Failed", exception, new Dictionary<string, object?>
             {
                 ["deviceId"] = requestedDeviceId,
@@ -309,35 +221,7 @@ public sealed class A2dpSinkService : IMediaAudioSink, IA2dpReconnectSink, IAsyn
         }
         finally
         {
-            lock (sync)
-            {
-                if (openingGeneration == candidateGeneration)
-                {
-                    openingGeneration = 0;
-                }
-            }
-
-            if (candidate is not null)
-            {
-                if (candidateStateChanged is not null)
-                {
-                    candidate.StateChanged -= candidateStateChanged;
-                }
-
-                lock (sync)
-                {
-                    if (ReferenceEquals(connection, candidate)
-                        && generation == candidateGeneration)
-                    {
-                        connection = null;
-                        connectionStateChanged = null;
-                        connectionTargetId = null;
-                        deviceId = null;
-                    }
-                }
-                candidate.Dispose();
-            }
-
+            ReleaseAttempt(attempt);
             try
             {
                 await EnsureListenersAsync(CancellationToken.None).ConfigureAwait(false);
@@ -347,6 +231,165 @@ public sealed class A2dpSinkService : IMediaAudioSink, IA2dpReconnectSink, IAsyn
                 lifecycleGate.Release();
             }
         }
+    }
+
+    // Runs with lifecycleGate held. On success the candidate is handed over to the service
+    // (attempt.Candidate is cleared); otherwise the caller disposes whatever is left in the attempt.
+    private async Task<bool> OpenCandidateAsync(
+        string requestedDeviceId,
+        ConnectAttempt attempt,
+        CancellationToken cancellationToken)
+    {
+        CancelPendingRefresh();
+        DisconnectCurrent();
+        // Fresh-object policy: the listener for this target gives way to the candidate below.
+        RemoveListener(requestedDeviceId, "connecting");
+        lock (sync)
+        {
+            attempt.Generation = ++generation;
+        }
+        var candidate = connectionFactory(requestedDeviceId);
+        attempt.Candidate = candidate;
+        if (candidate is null)
+        {
+            SetState(MediaAudioSinkState.Failed, null);
+            logger.Warning("A2DP.Connection.Unavailable", new Dictionary<string, object?>
+            {
+                ["deviceId"] = requestedDeviceId,
+                ["reason"] = "TryCreateFromId returned null",
+            });
+            return false;
+        }
+
+        AttachCandidate(candidate, requestedDeviceId, attempt);
+        SetState(MediaAudioSinkState.Starting, requestedDeviceId);
+        logger.Debug("A2DP.Connection.Starting", new Dictionary<string, object?>
+        {
+            ["deviceId"] = requestedDeviceId,
+            ["state"] = candidate.State.ToString(),
+        });
+        var openStartedAt = Stopwatch.GetTimestamp();
+        await candidate.StartAsync().ConfigureAwait(false);
+        SetState(MediaAudioSinkState.Started, requestedDeviceId);
+        SetState(MediaAudioSinkState.Opening, requestedDeviceId);
+        var openStatus = await candidate.OpenAsync().ConfigureAwait(false);
+        logger.Info("A2DP.Connection.OpenResult", new Dictionary<string, object?>
+        {
+            ["deviceId"] = requestedDeviceId,
+            ["status"] = openStatus.ToString(),
+            ["state"] = candidate.State.ToString(),
+            ["elapsedMs"] = ElapsedMilliseconds(openStartedAt),
+        });
+        cancellationToken.ThrowIfCancellationRequested();
+        if (openStatus != AudioPlaybackConnectionOpenResultStatus.Success)
+        {
+            SetState(MediaAudioSinkState.Failed, null);
+            return false;
+        }
+
+        if (!await WaitForOpenedStateAsync(candidate).ConfigureAwait(false))
+        {
+            SetState(MediaAudioSinkState.Disabled, null);
+            return false;
+        }
+
+        if (!TryCommitOpened(candidate, attempt.Generation, requestedDeviceId))
+        {
+            return false;
+        }
+
+        logger.Info("A2DP.Connection.Opened", new Dictionary<string, object?>
+        {
+            ["deviceId"] = requestedDeviceId,
+            ["state"] = candidate.State.ToString(),
+            ["audioPath"] = "Windows system playback endpoint",
+        });
+        StateChanged?.Invoke(MediaAudioSinkState.Opened);
+        attempt.Candidate = null;
+        attempt.StateChanged = null;
+        ScheduleRefresh(requestedDeviceId, attempt.Generation);
+        return true;
+    }
+
+    private void AttachCandidate(IA2dpConnection candidate, string requestedDeviceId, ConnectAttempt attempt)
+    {
+        var generationAtAttach = attempt.Generation;
+        Action<IA2dpConnection> handler = sender => OnStateChanged(sender, generationAtAttach);
+        attempt.StateChanged = handler;
+        lock (sync)
+        {
+            connection = candidate;
+            connectionStateChanged = handler;
+            connectionTargetId = requestedDeviceId;
+            openingGeneration = generationAtAttach;
+        }
+        candidate.StateChanged += handler;
+    }
+
+    private bool TryCommitOpened(IA2dpConnection candidate, long candidateGeneration, string requestedDeviceId)
+    {
+        lock (sync)
+        {
+            if (!ReferenceEquals(connection, candidate) || generation != candidateGeneration)
+            {
+                return false;
+            }
+
+            state = MediaAudioSinkState.Opened;
+            deviceId = requestedDeviceId;
+            return true;
+        }
+    }
+
+    private void FailIfCurrent(ConnectAttempt attempt)
+    {
+        if (attempt.Candidate is null || IsCurrent(attempt.Candidate, attempt.Generation))
+        {
+            SetState(MediaAudioSinkState.Failed, null);
+        }
+    }
+
+    // Ends the attempt: the service stops treating its generation as opening, and a candidate that
+    // was not handed over is detached and disposed.
+    private void ReleaseAttempt(ConnectAttempt attempt)
+    {
+        lock (sync)
+        {
+            if (openingGeneration == attempt.Generation)
+            {
+                openingGeneration = 0;
+            }
+        }
+
+        var candidate = attempt.Candidate;
+        if (candidate is null)
+        {
+            return;
+        }
+
+        if (attempt.StateChanged is not null)
+        {
+            candidate.StateChanged -= attempt.StateChanged;
+        }
+
+        lock (sync)
+        {
+            if (ReferenceEquals(connection, candidate) && generation == attempt.Generation)
+            {
+                connection = null;
+                connectionStateChanged = null;
+                connectionTargetId = null;
+                deviceId = null;
+            }
+        }
+        candidate.Dispose();
+    }
+
+    private sealed class ConnectAttempt
+    {
+        public IA2dpConnection? Candidate { get; set; }
+        public Action<IA2dpConnection>? StateChanged { get; set; }
+        public long Generation { get; set; }
     }
 
     public async Task DisconnectAsync(CancellationToken cancellationToken = default)

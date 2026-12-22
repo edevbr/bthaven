@@ -492,7 +492,7 @@ git commit -m "fix: keep UI state tied to logical devices"
 - [ ] **Step 1: Build the complete solution**
 
 ```powershell
-Set-Location 'C:\Users\dev\Documents\GitHub\bthaven'
+Set-Location '$HOME\bthaven'
 $env:Path = "$env:USERPROFILE\.dotnet;$env:Path"
 & "$env:USERPROFILE\.dotnet\dotnet.exe" build BTHaven.slnx -c Release -p:Platform=x64 --no-restore
 ```

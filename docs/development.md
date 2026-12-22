@@ -6,7 +6,7 @@
 
 - **Windows (application, probes, integration tests):** Windows 11 build 22621 (22H2) or newer. Windows
   projects target `net10.0-windows10.0.26100.0` with `SupportedOSPlatformVersion` 10.0.22621.0 (the packaged
-  app's `TargetPlatformMinVersion` is 10.0.17763.0); .NET SDK 10.0.400 or newer — a per-user install is enough
+  app's `TargetPlatformMinVersion` is 10.0.17763.0); .NET SDK 10.0.400 or newer: a per-user install is enough
   (verified with 10.0.401); Windows SDK 10.0.26100 targeting pack, restored from NuGet; Windows App SDK 2.4.0
   runtime and WinUI 3 tooling to run `BTHaven.App` as a packaged (MSIX) app; a Bluetooth adapter reporting
   Classic and/or LE support. x64 is the configured solution platform. Enumeration works without a paired
@@ -69,12 +69,12 @@ dotnet run --project probes/06-device-inspection -c Release
 
 | Probe | What it observes | Arguments |
 |---|---|---|
-| `01-device-enumeration` | snapshot and `DeviceWatcher` observations for Bluetooth Classic and LE | `--watch-seconds <n>` — how long to keep the watcher open |
-| `02-battery` | Windows battery reports, association properties, GATT `0x180F`/`0x2A19` | — |
+| `01-device-enumeration` | snapshot and `DeviceWatcher` observations for Bluetooth Classic and LE | `--watch-seconds <n>`: how long to keep the watcher open |
+| `02-battery` | Windows battery reports, association properties, GATT `0x180F`/`0x2A19` |: |
 | `03-a2dp-sink` | `AudioPlaybackConnection` discovery plus optional open/hold/close exercise | `--device-id <id>`, `--exercise-first` (first ID from `GetDeviceSelector()`), `--hold-seconds <n>` |
-| `04-phone-hfp` | `PhoneLineTransportDevice` runtime, selector, access, registration, connect — discovery-only by default | `--request-access`, `--register`, `--connect` (opt-in; can change per-user Windows call integration state) |
-| `05-call-audio-routing` | Core Audio / WASAPI render and capture endpoint and format inventory | — |
-| `06-device-inspection` | detailed Windows device properties, GATT and RFCOMM observations | — |
+| `04-phone-hfp` | `PhoneLineTransportDevice` runtime, selector, access, registration, connect: discovery-only by default | `--request-access`, `--register`, `--connect` (opt-in; can change per-user Windows call integration state) |
+| `05-call-audio-routing` | Core Audio / WASAPI render and capture endpoint and format inventory |: |
+| `06-device-inspection` | detailed Windows device properties, GATT and RFCOMM observations |: |
 
 ```text
 dotnet run --project probes/04-phone-hfp -c Release -- --request-access --register --connect
@@ -82,14 +82,14 @@ dotnet run --project probes/04-phone-hfp -c Release -- --request-access --regist
 
 ## Verification
 
-- `tests/BTHaven.Core.Tests` — xUnit tests over the domain core: battery provider chain, battery state, battery
+- `tests/BTHaven.Core.Tests`: xUnit tests over the domain core: battery provider chain, battery state, battery
   history and alert policy, device model/projection/filtering/search, preference book, A2DP reconnect policy,
   session timeline, setup/health report and settings policy. Passes on Linux x64 (verified with .NET SDK
   10.0.401).
-- `tests/BTHaven.IntegrationTests` — Windows service regression tests plus live `DeviceWatcher`, WASAPI and
+- `tests/BTHaven.IntegrationTests`: Windows service regression tests plus live `DeviceWatcher`, WASAPI and
   A2DP checks. Tests tagged `RequiresHardware` are excluded from CI, and the one that opens a real A2DP
   connection is also skipped unless `BTHAVEN_HARDWARE_TESTS=1` and `BTHAVEN_A2DP_TARGET=<device id>` are set.
-- `probes/` — executable evidence for every restricted Windows path.
+- `probes/`: executable evidence for every restricted Windows path.
 
 The Windows-targeted projects cannot be executed on Linux or macOS; with the .NET SDK on Linux they fail closed
 (`NETSDK1100`), and `BTHaven.App` additionally needs the Windows-only XAML compiler. Compile-only success is not
@@ -113,7 +113,7 @@ the label `windows-latest:host`. Until one exists, run the Windows build and tes
 
 | Job | Runner | What it does |
 |---|---|---|
-| `core` | `ubuntu-latest` | Restores the core test project with `--locked-mode` and runs `BTHaven.Core.Tests` in Release — a real build-and-run, not compile-only |
+| `core` | `ubuntu-latest` | Restores the core test project with `--locked-mode` and runs `BTHaven.Core.Tests` in Release: a real build-and-run, not compile-only |
 | `build-and-test` | `windows-latest`, manual only (30 min timeout) | Restores `BTHaven.slnx` with `--locked-mode`, builds `Release`/`x64`, runs `BTHaven.Core.Tests` and the hardware-free subset of `BTHaven.IntegrationTests` (`HARDWARE_TRAIT_FILTER`), then runs `build/check-packaging-safety.ps1` (syntax-only check of the installer scripts; never installs packages nor touches certificate stores) |
 
 Both jobs select the SDK through `global.json`. The `packages.lock.json` files pin the resolved dependency graph;
@@ -140,7 +140,7 @@ Signing uses a code-signing certificate in the local store; the private key neve
 .\build\remove-trust.ps1 -Thumbprint '<old thumbprint>'
 ```
 
-The prepared folder contains the signed package, public `.cer`, installer and signed dependencies — never a PFX.
+The prepared folder contains the signed package, public `.cer`, installer and signed dependencies: never a PFX.
 The end user runs `INSTALL.cmd`, which uses `-ExecutionPolicy Bypass` for that process only (a Group Policy
 setting still wins). Only the certificate import elevates, running fixed code instead of a file from the shared
 folder, with explicit full-thumbprint confirmation before trusting the publisher in
@@ -175,7 +175,7 @@ Diagnostics ZIPs replace identities with random per-export pseudonyms
 Names and free-text errors are redacted; service, RFCOMM and protocol UUIDs and diagnostic metadata are
 retained. The archive does include the live battery diagnostic snapshot (current percentage, charging state and
 source) and the inspection battery observations, while the opt-in battery history, the alert state, the session
-timeline, audio buffers, phone numbers and caller IDs are excluded — and the ZIP is written locally. Each
+timeline, audio buffers, phone numbers and caller IDs are excluded: and the ZIP is written locally. Each
 archive also contains `manifest.json`, which lists the entries, the privacy rules and how complete each section
 is, without any raw identifier. This is pseudonymization, not full anonymity: timestamps, capabilities and other
 retained metadata can still identify or correlate a device. Review an export before sharing it. See
@@ -184,11 +184,11 @@ retained metadata can still identify or correlate a device. Review an export bef
 
 ## Documentation
 
-- [`docs/architecture.md`](architecture.md) — layer boundaries, contracts and audio paths
-- [`docs/bluetooth-profiles.md`](bluetooth-profiles.md) — profile map with live evidence and official references
-- [`docs/capabilities.md`](capabilities.md) — capability, packaging and permission classification
-- [`docs/hfp-feasibility.md`](hfp-feasibility.md) — the call-audio gate, its current result and alternatives
-- [`docs/limitations.md`](limitations.md) — known limitations and non-assumptions
-- [`docs/probe-results.md`](probe-results.md) — the evidence ledger for the development machine
-- [`probes/README.md`](../probes/README.md) — probe index
+- [`docs/architecture.md`](architecture.md): layer boundaries, contracts and audio paths
+- [`docs/bluetooth-profiles.md`](bluetooth-profiles.md): profile map with live evidence and official references
+- [`docs/capabilities.md`](capabilities.md): capability, packaging and permission classification
+- [`docs/hfp-feasibility.md`](hfp-feasibility.md): the call-audio gate, its current result and alternatives
+- [`docs/limitations.md`](limitations.md): known limitations and non-assumptions
+- [`docs/probe-results.md`](probe-results.md): the evidence ledger for the development machine
+- [`probes/README.md`](../probes/README.md): probe index
 

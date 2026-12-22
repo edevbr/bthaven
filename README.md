@@ -20,6 +20,8 @@ Nativo no Windows 11, sem conta, sem nuvem e sem app no celular.
 
 **Português** | [English](README.en.md)
 
+### [⬇️ Baixar para Windows](https://github.com/edevbr/bthaven/releases/latest)
+
 [Recursos](#recursos) | [Como usar](#como-usar) | [Como funciona](#como-funciona) | [Privacidade](#privacidade) | [Perguntas](#perguntas-frequentes)
 
 <img src="docs/images/visao-geral.png" alt="Tela principal do BTHaven com o celular conectado e o áudio de mídia ativo" width="900">
@@ -51,6 +53,10 @@ O Windows 11 sabe receber o áudio de um celular por Bluetooth, mas não oferece
 </div>
 
 ## Como usar
+
+**Instalar pronto:** baixe o ZIP na [última release](https://github.com/edevbr/bthaven/releases/latest), extraia tudo e rode o `INSTALL.cmd`. O certificado é autoassinado: confira o thumbprint mostrado na release antes de aprovar.
+
+**Ou compilar você mesmo:**
 
 **Você precisa de:** Windows 11 (build 22621 ou mais novo), adaptador Bluetooth e, para compilar, o [.NET SDK 10](https://dotnet.microsoft.com/download/dotnet/10.0).
 

@@ -20,6 +20,8 @@ Native to Windows 11. No account, no cloud, no phone app.
 
 [Português](README.md) | **English**
 
+### [⬇️ Download for Windows](https://github.com/edevbr/bthaven/releases/latest)
+
 <img src="docs/images/visao-geral.png" alt="BTHaven main screen with the phone connected and media audio active" width="900">
 
 </div>

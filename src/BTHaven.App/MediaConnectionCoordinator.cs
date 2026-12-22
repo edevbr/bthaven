@@ -18,8 +18,8 @@ internal sealed class MediaConnectionCoordinator(
         [TimeSpan.Zero, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10)];
 
     private readonly Func<TimeSpan, CancellationToken, Task> delay = delayAsync ?? Task.Delay;
-    // Listened targets whose link is up and already had its automatic open, by link number.
-    private readonly Dictionary<string, long> openedLinks = new(StringComparer.OrdinalIgnoreCase);
+    // Targets whose current link already had its automatic open. The number cancels pending retries.
+    private readonly Dictionary<string, (string DeviceId, long Number)> openedLinks = new(StringComparer.OrdinalIgnoreCase);
     private long linkNumber;
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly Dictionary<string, string> bindings = new(StringComparer.OrdinalIgnoreCase);
@@ -97,6 +97,7 @@ internal sealed class MediaConnectionCoordinator(
         if (sink.State != state || !SameId(sink.DeviceId, targetId)) return false;
         if (state == MediaAudioSinkState.Opened)
         {
+            if (targetId is not null) EndLinkRetries(targetId);
             if (targetId is null) return false;
             var logicalId = invalidated.Contains(targetId) ? null : ResolveOpenedDevice(targetId, devices);
             if (logicalId is null)
@@ -222,17 +223,18 @@ internal sealed class MediaConnectionCoordinator(
     {
         if (inventory is null) return;
 
+        // Every remembered link is checked, listened or not: one that dropped while the target was
+        // not listened must not block the open of the next one.
+        foreach (var (targetId, opened) in openedLinks.ToArray())
+        {
+            if (!HasLink(opened.DeviceId)) openedLinks.Remove(targetId);
+        }
+
         foreach (var (targetId, deviceId) in listening.ToArray())
         {
-            if (!HasLink(deviceId))
-            {
-                openedLinks.Remove(targetId);
-                continue;
-            }
-
-            if (openedLinks.ContainsKey(targetId)) continue;
+            if (!HasLink(deviceId) || openedLinks.ContainsKey(targetId)) continue;
             var link = ++linkNumber;
-            openedLinks[targetId] = link;
+            openedLinks[targetId] = (deviceId, link);
             await OpenLinkAsync(targetId, deviceId, link, cancellationToken);
         }
     }
@@ -246,7 +248,7 @@ internal sealed class MediaConnectionCoordinator(
             try
             {
                 // Another device playing is never interrupted.
-                if (!openedLinks.TryGetValue(targetId, out var current) || current != link
+                if (!openedLinks.TryGetValue(targetId, out var current) || current.Number != link
                     || !HasLink(deviceId) || sink.IsEnabled)
                 {
                     return;
@@ -256,11 +258,22 @@ internal sealed class MediaConnectionCoordinator(
                 if (await sink.ConnectAsync(targetId, cancellationToken))
                 {
                     ActiveDeviceId = deviceId;
+                    if (SameId(pendingReconnectDeviceId, deviceId))
+                    {
+                        pendingReconnectDeviceId = null;
+                        await ArmAsync(targetId, cancellationToken);
+                    }
+
                     return;
                 }
             }
             finally { gate.Release(); }
         }
+    }
+
+    private void EndLinkRetries(string targetId)
+    {
+        if (openedLinks.TryGetValue(targetId, out var opened)) openedLinks[targetId] = (opened.DeviceId, ++linkNumber);
     }
 
     private bool HasLink(string deviceId) => inventory is not null

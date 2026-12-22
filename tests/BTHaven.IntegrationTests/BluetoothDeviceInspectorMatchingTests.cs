@@ -16,7 +16,7 @@ public sealed class BluetoothDeviceInspectorMatchingTests
             Id = "container:CONTAINER-01",
             ContainerId = "container-01",
             Name = "Phone",
-            Address = "02:00:00:00:00:01",
+            Address = "02:00:00:AB:CD:EF",
             Transport = BluetoothTransport.DualMode,
             Endpoints =
             [
@@ -25,21 +25,21 @@ public sealed class BluetoothDeviceInspectorMatchingTests
                     Id = "classic-real-id",
                     Transport = BluetoothTransport.Classic,
                     ContainerId = "container-01",
-                    Address = "02:00:00:00:00:01",
+                    Address = "02:00:00:AB:CD:EF",
                 },
                 new BluetoothEndpointReference
                 {
                     Id = "ble-real-id",
                     Transport = BluetoothTransport.LowEnergy,
                     ContainerId = "container-01",
-                    Address = "02:00:00:00:00:01",
+                    Address = "02:00:00:AB:CD:EF",
                 },
             ],
         };
         var candidates = new[]
         {
-            Candidate("classic-real-id", "Phone", "container-01", "02-00-00-00-00-01"),
-            Candidate("ble-real-id", "Phone", "container-01", "02:00:00:00:00:01"),
+            Candidate("classic-real-id", "Phone", "container-01", "02-00-00-ab-cd-ef"),
+            Candidate("ble-real-id", "Phone", "container-01", "02:00:00:AB:CD:EF"),
             Candidate("unrelated-container-id", "Other interface", "container-01", "AA:BB:CC:DD:EE:FF"),
         };
 
@@ -101,7 +101,7 @@ public sealed class BluetoothDeviceInspectorMatchingTests
             Id = "container:CONTAINER-01",
             ContainerId = "container-01",
             Name = "Phone",
-            Address = "02:00:00:00:00:01",
+            Address = "02:00:00:AB:CD:EF",
             Transport = BluetoothTransport.DualMode,
             Endpoints =
             [
@@ -110,7 +110,7 @@ public sealed class BluetoothDeviceInspectorMatchingTests
                     Id = "exact-endpoint",
                     Transport = BluetoothTransport.Classic,
                     ContainerId = "container-01",
-                    Address = "02:00:00:00:00:01",
+                    Address = "02:00:00:AB:CD:EF",
                 },
             ],
         };
@@ -130,19 +130,19 @@ public sealed class BluetoothDeviceInspectorMatchingTests
     {
         var model = new BluetoothDeviceModel
         {
-            Id = "address:020000000001",
+            Id = "address:020000ABCDEF",
             Name = "Phone",
-            Address = "02:00:00:00:00:01",
+            Address = "02:00:00:ab:cd:ef",
             Transport = BluetoothTransport.Classic,
         };
         var candidates = new[]
         {
-            new RemoteAudioDeviceInfo("audio-020000000001", "Other", null, null),
+            new RemoteAudioDeviceInfo("audio-020000abcdef", "Other", null, null),
         };
 
         var matches = BluetoothDeviceCorrelation.FindMatches(model, candidates);
 
-        Assert.Collection(matches, target => Assert.Equal("audio-020000000001", target.Id));
+        Assert.Collection(matches, target => Assert.Equal("audio-020000abcdef", target.Id));
     }
 
     [Fact]
@@ -173,7 +173,7 @@ public sealed class BluetoothDeviceInspectorMatchingTests
             Id = "container:CONTAINER-01",
             ContainerId = "container-01",
             Name = "Phone",
-            Address = "02:00:00:00:00:01",
+            Address = "02:00:00:AB:CD:EF",
             Transport = BluetoothTransport.DualMode,
             Endpoints =
             [

@@ -79,7 +79,7 @@ public sealed class AudioSignalProbeTests
 
     // Proves the COM declarations against the real Core Audio API; needs a default render endpoint.
     [Fact]
-    [Trait("Category", "Hardware")]
+    [Trait("RequiresHardware", "Audio")]
     public async Task The_real_default_render_meter_opens_and_reads()
     {
         var logger = new EventLogger();

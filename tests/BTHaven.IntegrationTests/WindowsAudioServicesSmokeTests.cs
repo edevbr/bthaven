@@ -37,18 +37,17 @@ public sealed class WindowsAudioServicesSmokeTests
 
     }
 
-    [Fact]
+    [A2dpHardwareFact]
     [Trait("Category", "Integration")]
     [Trait("RequiresHardware", "BluetoothAudio")]
-    public async Task A2dp_service_opens_the_first_windows_remote_audio_target()
+    public async Task A2dp_service_opens_the_selected_windows_remote_audio_target()
     {
+        var targetId = Environment.GetEnvironmentVariable(A2dpHardwareFactAttribute.TargetVariable)!;
         await using var service = new A2dpSinkService();
         var targets = await service.GetAvailableDevicesAsync();
-        Assert.True(
-            targets.Count > 0,
-            "Paired Windows Bluetooth audio hardware target required.");
+        Assert.Contains(targets, target => string.Equals(target.Id, targetId, StringComparison.OrdinalIgnoreCase));
 
-        var opened = await service.ConnectAsync(targets[0].Id);
+        var opened = await service.ConnectAsync(targetId);
         try
         {
             Assert.True(opened);
@@ -57,6 +56,21 @@ public sealed class WindowsAudioServicesSmokeTests
         finally
         {
             await service.DisconnectAsync();
+        }
+    }
+
+    // Opening A2DP from a test can steal the audio of a running BTHaven, so it takes an explicit opt-in.
+    private sealed class A2dpHardwareFactAttribute : FactAttribute
+    {
+        public const string TargetVariable = "BTHAVEN_A2DP_TARGET";
+
+        public A2dpHardwareFactAttribute()
+        {
+            if (Environment.GetEnvironmentVariable("BTHAVEN_HARDWARE_TESTS") != "1" ||
+                string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(TargetVariable)))
+            {
+                Skip = $"Opens a real A2DP connection; set BTHAVEN_HARDWARE_TESTS=1 and {TargetVariable}=<device id>.";
+            }
         }
     }
 }

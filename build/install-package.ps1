@@ -1,6 +1,6 @@
 #requires -Version 5.1
 [CmdletBinding()]
-param([switch]$TrustCertificateOnly)
+param()
 
 $ErrorActionPreference = 'Stop'
 
@@ -35,24 +35,27 @@ try {
         Write-Warning "Package signature is UNVERIFIED ($($signature.Status)); its integrity cannot yet be certified. Trust requires your explicit approval, and installation requires a Valid signature afterward."
     }
     $storePath = "Cert:\LocalMachine\TrustedPeople\$($certificate.Thumbprint)"
-    if ($TrustCertificateOnly) {
-        $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
-        if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Certificate trust requires administrator approval.' }
-        if (-not (Test-Path -LiteralPath $storePath)) {
-            Write-Host "Subject: $($certificate.Subject)`nExpires: $($certificate.NotAfter)`nThumbprint: $($certificate.Thumbprint)"
-            Write-Host 'This trusts this publisher for ALL users in LocalMachine\TrustedPeople, never Root.'
-            Write-Host 'Verify the thumbprint with the publisher through a separate trusted channel.'
-            $approval = Read-Host 'To approve the public certificate import, type its complete thumbprint (anything else cancels)'
-            if ($approval -cne $certificate.Thumbprint) { throw 'Certificate import cancelled.' }
-            Import-Certificate -FilePath $certificatePath -CertStoreLocation 'Cert:\LocalMachine\TrustedPeople' | Out-Null
-        }
-        return
-    }
     if (-not (Test-Path -LiteralPath $storePath)) {
         Write-Host 'Windows will request elevation for public-certificate trust only. Installation remains in this user session.'
         $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        # This folder is user-writable, so nothing in it runs elevated: the elevated process receives fixed code that
+        # carries the certificate validated above. That code must not contain double quotes or comments.
+        $trustCommand = @'
+$ErrorActionPreference = 'Stop'
+$certificate = [Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String('@CERTIFICATE@'))
+Write-Host ('Subject: {0}' -f $certificate.Subject)
+Write-Host ('Expires: {0}' -f $certificate.NotAfter)
+Write-Host ('Thumbprint: {0}' -f $certificate.Thumbprint)
+Write-Host 'This trusts this publisher for ALL users in LocalMachine\TrustedPeople, never Root.'
+Write-Host 'Verify the thumbprint with the publisher through a separate trusted channel.'
+$approval = Read-Host 'To approve the public certificate import, type its complete thumbprint (anything else cancels)'
+if (($approval -replace '\s', '') -ne $certificate.Thumbprint) { throw 'Certificate import cancelled.' }
+$store = [Security.Cryptography.X509Certificates.X509Store]::new('TrustedPeople', 'LocalMachine')
+$store.Open('ReadWrite')
+try { $store.Add($certificate) } finally { $store.Close() }
+'@.Replace('@CERTIFICATE@', [Convert]::ToBase64String($certificate.RawData)) -replace "`r?`n", '; '
         $process = Start-Process -FilePath $powershell -Verb RunAs -Wait -PassThru -ArgumentList @(
-            '-NoProfile', '-File', ('"{0}"' -f $PSCommandPath), '-TrustCertificateOnly'
+            '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ('"{0}"' -f $trustCommand)
         )
         if ($process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $storePath)) { throw 'Certificate trust was not approved or failed.' }
     }
@@ -74,7 +77,13 @@ try {
     if ((Read-Host 'Type INSTALL to install this package and the listed dependencies for the current user') -cne 'INSTALL') { throw 'Installation cancelled.' }
     $arguments = @{ Path = $package.FullName; ErrorAction = 'Stop' }
     if ($dependencies.Count) { $arguments.DependencyPath = [string[]]$dependencies.FullName }
-    Add-AppxPackage @arguments
+    try { Add-AppxPackage @arguments }
+    catch {
+        if ($_.Exception.Message -match '0x80073CFB') {
+            throw 'This version of BTHaven is already installed with different content (0x80073CFB). Ask the publisher for a build with a higher version, or uninstall BTHaven first (this deletes its local settings).'
+        }
+        throw
+    }
     Write-Output 'INSTALL-DONE'
 }
 finally {

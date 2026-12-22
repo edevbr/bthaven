@@ -7,9 +7,9 @@ public sealed class BluetoothDeviceIdentityTests
     [Theory]
     [InlineData("unknown")]
     [InlineData("GG:11:22:33:44:55")]
-    [InlineData("80:54:2D:51:3B")]
-    [InlineData("02:00:00:00:00:01:AA")]
-    [InlineData("80/54/2D/51/3B/D6")]
+    [InlineData("02:00:00:AB:CD")]
+    [InlineData("02:00:00:AB:CD:EF:AA")]
+    [InlineData("02/00/00/AB/CD/EF")]
     public void Invalid_addresses_fall_back_to_distinct_endpoint_identities(string address)
     {
         var first = Observation("endpoint-a", null, address, BluetoothTransport.Classic);
@@ -21,11 +21,11 @@ public sealed class BluetoothDeviceIdentityTests
     }
 
     [Theory]
-    [InlineData("020000000001")]
-    [InlineData(" 02:00:00:00:00:01 ")]
+    [InlineData("020000abcdef")]
+    [InlineData(" 02:00:00:AB:CD:EF ")]
     public void Valid_addresses_keep_the_same_identity(string address)
     {
-        Assert.Equal("020000000001", BluetoothDeviceIdentity.NormalizeAddress(address));
+        Assert.Equal("020000ABCDEF", BluetoothDeviceIdentity.NormalizeAddress(address));
     }
 
     [Fact]
@@ -34,7 +34,7 @@ public sealed class BluetoothDeviceIdentityTests
         var observation = Observation(
             id: "endpoint-classic",
             containerId: "container-01",
-            address: "02:00:00:00:00:01",
+            address: "02:00:00:AB:CD:EF",
             transport: BluetoothTransport.Classic);
 
         var logicalId = BluetoothDeviceIdentity.GetLogicalId(observation);
@@ -48,15 +48,15 @@ public sealed class BluetoothDeviceIdentityTests
         var observation = Observation(
             id: "endpoint-ble",
             containerId: null,
-            address: "02-00-00-00-00-01",
+            address: "02-00-00-ab-cd-ef",
             transport: BluetoothTransport.LowEnergy);
 
         var logicalId = BluetoothDeviceIdentity.GetLogicalId(observation);
 
-        Assert.Equal("address:020000000001", logicalId);
+        Assert.Equal("address:020000ABCDEF", logicalId);
         Assert.Equal(logicalId, BluetoothDeviceIdentity.GetLogicalId(observation with
         {
-            Address = "02:00:00:00:00:01",
+            Address = "02:00:00:AB:CD:EF",
         }));
     }
 
@@ -99,12 +99,12 @@ public sealed class BluetoothDeviceIdentityTests
         var classic = BluetoothDeviceProjection.ToModel(Observation(
             id: "classic-endpoint",
             containerId: "container-01",
-            address: "02:00:00:00:00:01",
+            address: "02:00:00:AB:CD:EF",
             transport: BluetoothTransport.Classic));
         var ble = BluetoothDeviceProjection.ToModel(Observation(
             id: "ble-endpoint",
             containerId: "container-01",
-            address: "02-00-00-00-00-01",
+            address: "02-00-00-ab-cd-ef",
             transport: BluetoothTransport.LowEnergy));
 
         Assert.Equal(classic.Id, ble.Id);

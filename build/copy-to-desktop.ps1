@@ -60,7 +60,7 @@ if ($dependencies.Count) {
 }
 $launcher = @'
 @echo off
-"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File "%~dp0Install.ps1"
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0Install.ps1"
 set "result=%errorlevel%"
 if not "%result%"=="0" echo Installation failed or was cancelled. Exit code: %result%
 pause
@@ -83,8 +83,9 @@ BTHaven - public-certificate installer
    This affects all users. No private key is imported and Root is never modified.
 5. Back in the original user window, review the package and dependencies, then type INSTALL.
    Declining either prompt stops installation. Organization policies may block installation; ask your administrator.
-6. If PowerShell policy blocks the script, have your administrator review/sign or approve the scripts.
-   This installer does not change execution policy or bypass organization policy.
+6. INSTALL.cmd runs Install.ps1 with -ExecutionPolicy Bypass for that PowerShell process only; no policy is changed,
+   and a Group Policy setting still takes precedence. If organization policy blocks the script, have your
+   administrator review/sign or approve the scripts.
 
 Only the package, public CER, installer scripts, these instructions and dependencies with Valid signatures belong here.
 Existing Desktop installers, PFX files and installed certificates were NOT deleted or changed.

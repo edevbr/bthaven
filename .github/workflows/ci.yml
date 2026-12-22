@@ -41,6 +41,9 @@ jobs:
 
   build-and-test:
     name: Windows solution build and hardware-free tests
+    # Manual only: the repository is hosted on a Gitea instance with Linux runners, so an automatic run
+    # would wait forever. It needs a Windows act_runner registered with the label `windows-latest:host`.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -75,5 +78,5 @@ jobs:
       # Syntax-only verification of the installer/packaging scripts. Never installs
       # packages and never touches certificate stores (see the script header).
       - name: Check packaging safety
-        shell: pwsh
+        shell: powershell
         run: ./build/check-packaging-safety.ps1

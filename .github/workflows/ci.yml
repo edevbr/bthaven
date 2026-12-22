@@ -67,7 +67,7 @@ jobs:
         run: dotnet restore BTHaven.slnx --locked-mode
 
       - name: Build
-        run: dotnet build BTHaven.slnx -c Release -p:Platform=x64 --no-restore
+        run: dotnet build BTHaven.slnx -c Release -p:Platform=x64 -p:PublishReadyToRun=false --no-restore
 
       - name: Test BTHaven.Core.Tests
         run: dotnet test tests/BTHaven.Core.Tests/BTHaven.Core.Tests.csproj -c Release --no-restore --verbosity normal

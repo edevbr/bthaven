@@ -10,7 +10,7 @@
   <Identity
     Name="57EE6F58-9057-4733-BD33-467C17642ABF"
     Publisher="CN=AppPublisher"
-    Version="1.0.0.6" />
+    Version="1.0.0.7" />
 
   <Properties>
     <DisplayName>BTHaven</DisplayName>

@@ -111,6 +111,10 @@ public static class AudioSignalProbe
                 }
             }
         }
+        catch (ObjectDisposedException)
+        {
+            // The token source went away: same as cancelled. An exception on this thread kills the app.
+        }
         finally
         {
             meter?.Release();

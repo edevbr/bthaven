@@ -68,8 +68,9 @@ internal sealed class AudioReceiverHost(
             ? new CancellationTokenSource()
             : null;
         var previous = Interlocked.Exchange(ref signalProbe, next);
+        // Never disposed here: the probe thread may not have reached the token yet. A second Opened
+        // for the same stream arrives milliseconds after the first one.
         previous?.Cancel();
-        previous?.Dispose();
         if (next is not null)
         {
             _ = AudioSignalProbe.RunAsync(logger, targetId, next.Token);

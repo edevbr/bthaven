@@ -91,6 +91,16 @@ public sealed class AudioSignalProbeTests
         Assert.True(failure.Name is null, $"{failure.Fields?["error"]} HRESULT=0x{failure.Fields?["hresult"]:X8} step={failure.Fields?["step"]}");
     }
 
+    [Fact]
+    public void A_token_source_disposed_under_the_probe_does_not_throw()
+    {
+        var source = new CancellationTokenSource();
+        var token = source.Token;
+        source.Dispose();
+
+        AudioSignalProbe.Run(new EventLogger(), "target", Silent, TimeSpan.FromMilliseconds(1), TimeSpan.FromSeconds(5), token);
+    }
+
     private static AudioSignalProbe.PeakMeter Silent() => new(() => 0f, () => { });
 
     private sealed class COMExceptionStub() : Exception("Simulated endpoint activation failure.");

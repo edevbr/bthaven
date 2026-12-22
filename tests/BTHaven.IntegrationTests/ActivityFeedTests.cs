@@ -115,6 +115,58 @@ public sealed class ActivityFeedTests
         Assert.True(ActivityLog.Matches(other, ActivityFilter.All, null));
     }
 
+    [Fact]
+    public void History_seeded_after_live_events_stays_below_them()
+    {
+        var start = DateTimeOffset.Parse("2026-12-22T12:00:00Z");
+        var feed = new ActivityFeed();
+        feed.Add(Record("now", 1, "Live.One") with { TimestampUtc = start });
+        feed.Add(Record("now", 2, "Live.Two") with { TimestampUtc = start.AddSeconds(1) });
+
+        // The file also holds the first live event: it was written before the history was read.
+        Assert.True(feed.Add(Record("before", 8, "Old.One") with { TimestampUtc = start.AddDays(-2) }));
+        Assert.True(feed.Add(Record("before", 9, "Old.Two") with { TimestampUtc = start.AddDays(-1) }));
+        Assert.False(feed.Add(Record("now", 1, "Live.One") with { TimestampUtc = start }));
+
+        Assert.Equal(
+            ["Live.Two", "Live.One", "Old.Two", "Old.One"],
+            feed.Snapshot().Select(item => item.Event));
+    }
+
+    [Fact]
+    public void A_full_feed_drops_its_oldest_event_and_never_a_live_one_for_history()
+    {
+        var start = DateTimeOffset.Parse("2026-12-22T12:00:00Z");
+        var feed = new ActivityFeed();
+        feed.Add(Record("now", 1, "Live") with { TimestampUtc = start });
+        for (var index = 1; index < ActivityFeed.Capacity; index++)
+        {
+            feed.Add(Record("before", index, $"Old.{index}") with { TimestampUtc = start.AddHours(-2).AddSeconds(index) });
+        }
+
+        Assert.False(feed.Add(Record("older", 1, "Too.Old") with { TimestampUtc = start.AddDays(-1) }));
+        Assert.True(feed.Add(Record("before", 5000, "Newest.Old") with { TimestampUtc = start.AddMinutes(-1) }));
+
+        var snapshot = feed.Snapshot();
+        Assert.Equal(ActivityFeed.Capacity, snapshot.Count);
+        Assert.Equal(["Live", "Newest.Old"], snapshot.Take(2).Select(item => item.Event));
+        Assert.Equal("Old.2", snapshot[^1].Event);
+    }
+
+    [Fact]
+    public void Technical_values_are_shown_in_portuguese_and_unlisted_events_stay_traceable()
+    {
+        var closed = ActivityLog.Create(Entry(
+            "A2DP.Connection.Closed",
+            new Dictionary<string, string?> { ["reason"] = "unexpected", ["state"] = "Closed" }));
+        var unlisted = ActivityLog.Create(Entry("HFP.Something.Failed"));
+
+        Assert.Equal("Áudio do telefone encerrado", closed.Text);
+        Assert.Equal("Motivo: encerrado pelo celular ou pelo Windows, Estado: fechado", closed.Detail);
+        Assert.Equal("Chamadas pelo PC: falha", unlisted.Text);
+        Assert.Equal("Evento: HFP.Something.Failed", unlisted.Detail);
+    }
+
     private static DiagnosticLogEntry Entry(
         string eventName,
         IReadOnlyDictionary<string, string?>? data = null,

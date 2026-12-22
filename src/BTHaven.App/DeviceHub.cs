@@ -64,6 +64,7 @@ public sealed class DeviceHub : INotifyPropertyChanged
         var connected = new List<DeviceRowViewModel>();
         var paired = new List<DeviceRowViewModel>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var changed = false;
         foreach (var item in ordered)
         {
             var model = item.Model;
@@ -80,7 +81,7 @@ public sealed class DeviceHub : INotifyPropertyChanged
             }
             else
             {
-                row.Update(model, item.Telemetry, item.MediaActive, item.Preference);
+                changed |= row.Update(model, item.Telemetry, item.MediaActive, item.Preference);
             }
 
             seen.Add(model.Id);
@@ -92,10 +93,16 @@ public sealed class DeviceHub : INotifyPropertyChanged
             rows.Remove(stale);
         }
 
+        changed |= !Connected.SequenceEqual(connected) || !Paired.SequenceEqual(paired);
         Reconcile(Connected, connected);
         Reconcile(Paired, paired);
         Summary = BuildSummary(connected.Count, connected.Count + paired.Count);
-        LastChangedAt = now;
+        // Typing in the search box also lands here; only an observed change moves the stamp.
+        if (changed)
+        {
+            LastChangedAt = now;
+        }
+
         NotifyCounts();
     }
 
@@ -115,7 +122,7 @@ public sealed class DeviceHub : INotifyPropertyChanged
     internal static string BuildSummary(int connected, int total) => total switch
     {
         0 => "Nenhum dispositivo emparelhado",
-        _ => $"{connected} {(connected == 1 ? "conectado" : "conectados")} · {total} {(total == 1 ? "emparelhado" : "emparelhados")}",
+        _ => $"{connected} {(connected == 1 ? "conectado" : "conectados")}, {total} {(total == 1 ? "emparelhado" : "emparelhados")}",
     };
 
     /// <summary>"Atualizado agora", "há 12 s", "há 3 min" e, depois de uma hora, o horario.</summary>

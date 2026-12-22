@@ -45,6 +45,6 @@ internal static class BluetoothDeviceTextFormatter
         if (capabilities.HasFlag(BluetoothCapabilities.Battery)) values.Add("Propriedade de bateria");
         return values.Count == 0
             ? "Nenhuma capacidade de perfil confirmada"
-            : string.Join(" · ", values);
+            : string.Join(", ", values);
     }
 }

@@ -131,6 +131,18 @@ public sealed class DeviceCapabilityProvenanceTests
     }
 
     [Fact]
+    public void Link_changes_alone_keep_the_phone_transport_and_volume_results()
+    {
+        var baseline = Device();
+        Assert.True(DeviceCapabilityProvenance.IsSameExceptConnection(
+            baseline, Device(isPresent: false, isConnected: false, endpointId: "aep:le", endpointConnected: false)));
+        Assert.False(DeviceCapabilityProvenance.IsSameExceptConnection(baseline, Device(isPaired: false)));
+        Assert.False(DeviceCapabilityProvenance.IsSameExceptConnection(baseline, Device(containerId: "container-2")));
+        Assert.False(DeviceCapabilityProvenance.IsSameExceptConnection(
+            baseline, Device(category: BluetoothDeviceCategory.Smartphone)));
+    }
+
+    [Fact]
     public void Connection_comparison_ignores_category_and_identity()
     {
         var previous = Device();

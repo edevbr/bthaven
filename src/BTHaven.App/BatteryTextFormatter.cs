@@ -4,14 +4,6 @@ namespace BTHaven_App;
 
 internal static class BatteryTextFormatter
 {
-    public static string FormatPercentage(int percentage, bool? isCharging) =>
-        isCharging switch
-        {
-            true => $"{percentage}% · carregando",
-            false => $"{percentage}% · não carregando",
-            _ => $"{percentage}%",
-        };
-
     /// <summary>
     /// Traduz o identificador de provedor gravado em <c>BatteryState.Source</c> na locução que
     /// completa "Lida agora ...". Uma fonte desconhecida devolve <c>null</c>: o texto exibido
@@ -22,5 +14,13 @@ internal static class BatteryTextFormatter
         WindowsDevicePropertiesBatteryProvider.SourceName => "pelas propriedades do Windows",
         GattBatteryProvider.SourceName => "pelo serviço de bateria Bluetooth (GATT)",
         _ => null,
+    };
+
+    /// <summary>Nome da fonte para um campo próprio; um identificador novo aparece como veio.</summary>
+    public static string NameSource(string source) => source switch
+    {
+        WindowsDevicePropertiesBatteryProvider.SourceName => "Propriedades do Windows",
+        GattBatteryProvider.SourceName => "Serviço de bateria Bluetooth (GATT)",
+        _ => source,
     };
 }

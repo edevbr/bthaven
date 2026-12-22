@@ -38,7 +38,8 @@ public sealed class DeviceRowViewModel : INotifyPropertyChanged
     private bool mediaEligible;
     private string transportText = string.Empty;
     private string hubStatusText = string.Empty;
-    private string batteryValueText = "—";
+    private string batteryValueText = BatteryRowDisplay.NoReading;
+    private bool changed;
     private string batteryNote = string.Empty;
     private double batteryFraction;
     private bool batteryHasPercentage;
@@ -116,13 +117,15 @@ public sealed class DeviceRowViewModel : INotifyPropertyChanged
     /// the row displays: omitting it would silently erase an alias, a pin or a favorite badge on
     /// the next update.
     /// </summary>
-    public void Update(
+    /// <returns>Whether anything the row displays changed.</returns>
+    public bool Update(
         BluetoothDeviceModel model,
         BatteryTelemetryEntry? telemetry,
         bool mediaEnabled,
         BluetoothDevicePreference? preference)
     {
         ArgumentNullException.ThrowIfNull(model);
+        changed = false;
         var effectivePreference = preference ?? BluetoothDevicePreference.None;
         Name = model.Name;
         // O apelido e apenas exibicao: Id, correlacao e ordenacao continuam usando o id real.
@@ -134,7 +137,7 @@ public sealed class DeviceRowViewModel : INotifyPropertyChanged
         Summary = BuildSummary(model);
         StatusText = BuildStatus(model);
         // A conexao entra na classificacao: sem ela "desconectado" e "o aparelho nao informou"
-        // seriam o mesmo "—".
+        // seriam o mesmo "Sem leitura".
         var battery = BatteryRowDisplay.From(telemetry, model.IsConnected);
         BatteryValueText = battery.Value;
         BatteryNote = battery.Note;
@@ -162,6 +165,7 @@ public sealed class DeviceRowViewModel : INotifyPropertyChanged
         }
         IsConnected = model.IsConnected;
         RefreshHubState();
+        return changed;
     }
 
     /// <summary>
@@ -214,8 +218,8 @@ public sealed class DeviceRowViewModel : INotifyPropertyChanged
                 ? "Áudio de mídia ativo"
                 : isConnected
                     ? mediaToggleSupported
-                        ? "Conectado · mídia desligada"
-                        : $"Conectado · {transportText}"
+                        ? "Conectado, mídia desligada"
+                        : $"Conectado ({transportText})"
                     : statusText;
 
         RefreshPrimaryAction(active);
@@ -275,6 +279,7 @@ public sealed class DeviceRowViewModel : INotifyPropertyChanged
         }
 
         field = value;
+        changed = true;
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
     }
 
@@ -286,10 +291,10 @@ public sealed class DeviceRowViewModel : INotifyPropertyChanged
         var batteryText = BuildBatteryAutomationText(battery);
         var transport = BluetoothDeviceTextFormatter.FormatTransport(
             BluetoothEndpointSelection.SelectPreferredConnection(model)?.Transport ?? model.Transport);
-        var rssi = model.Rssi is int value ? $" · {FormatRssi(value)}" : string.Empty;
+        var rssi = model.Rssi is int value ? $", {FormatRssi(value)}" : string.Empty;
         // O nome abre a leitura da linha e o estado de conexão acompanha: sem eles varias
         // linhas soam iguais no leitor de tela, que le este AutomationProperties.Name.
-        return $"{displayName} · {BuildStatus(model)} · {batteryText} · {transport}{rssi} · observado {model.LastUpdated.ToLocalTime():HH:mm:ss}";
+        return $"{displayName}, {BuildStatus(model)}, {batteryText}, {transport}{rssi}, observado às {model.LastUpdated.ToLocalTime():HH:mm:ss}";
     }
 
     // Com porcentagem o leitor de tela le o valor e, se for antigo ou carregando, o contexto; sem
@@ -301,11 +306,11 @@ public sealed class DeviceRowViewModel : INotifyPropertyChanged
             var text = $"Bateria {battery.Value}";
             if (battery.IsCharging)
             {
-                text += " · carregando";
+                text += ", carregando";
             }
             if (battery.IsStale)
             {
-                text += $" · {battery.Note}";
+                text += $", {battery.Note}";
             }
             return text;
         }
@@ -320,7 +325,7 @@ public sealed class DeviceRowViewModel : INotifyPropertyChanged
         value < 0 ? $"−{-(long)value} dBm" : $"{value} dBm";
 
     private static string BuildSummary(BluetoothDeviceModel model) =>
-        $"{BluetoothDeviceTextFormatter.FormatCategory(model.Category)} · " +
+        $"{BluetoothDeviceTextFormatter.FormatCategory(model.Category)}, " +
         BluetoothDeviceTextFormatter.FormatTransport(model.Transport);
 
     private static string BuildStatus(BluetoothDeviceModel model)
@@ -331,11 +336,11 @@ public sealed class DeviceRowViewModel : INotifyPropertyChanged
         }
         if (model.IsPaired && model.IsPresent)
         {
-            return "Emparelhado · presente";
+            return "Emparelhado, presente";
         }
         if (model.IsPaired)
         {
-            return "Emparelhado · desconectado";
+            return "Emparelhado, desconectado";
         }
         return model.IsPresent ? "Presente" : "Desconectado";
     }

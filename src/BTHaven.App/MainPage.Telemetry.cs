@@ -142,7 +142,7 @@ public sealed partial class MainPage
     }
 
     // O cartao de bateria do detalhe usa o mesmo BatteryRowDisplay da lista e do flyout, mais a
-    // conexao do dispositivo: assim "—" sempre vem com o motivo e o proximo passo.
+    // conexao do dispositivo: assim "Sem leitura" sempre vem com o motivo e o proximo passo.
     private void RenderSelectedTelemetry(BatteryTelemetryEntry? entry)
     {
         var device = selectedDeviceId is not null && devices.TryGetValue(selectedDeviceId, out var found)
@@ -199,16 +199,16 @@ public sealed partial class MainPage
 
         if (entry?.Current is { } current)
         {
-            BatterySourceText.Text = current.Source;
-            BatteryConfidenceText.Text = current.Confidence.ToString();
+            BatterySourceText.Text = BatteryTextFormatter.NameSource(current.Source);
+            BatteryConfidenceText.Text = TechnicalText.Describe(current.Confidence.ToString());
             BatteryObservedText.Text = $"Leitura atual: {current.LastUpdated.ToLocalTime():HH:mm:ss}";
             return;
         }
 
         if (entry?.LastAvailable is { } lastAvailable)
         {
-            BatterySourceText.Text = $"Última fonte: {lastAvailable.Source}";
-            BatteryConfidenceText.Text = $"Última confiança: {lastAvailable.Confidence}";
+            BatterySourceText.Text = $"Última fonte: {BatteryTextFormatter.NameSource(lastAvailable.Source)}";
+            BatteryConfidenceText.Text = $"Última confiança: {TechnicalText.Describe(lastAvailable.Confidence.ToString())}";
             BatteryObservedText.Text = $"Última leitura: {lastAvailable.LastUpdated.ToLocalTime():HH:mm:ss}";
             return;
         }
@@ -222,7 +222,6 @@ public sealed partial class MainPage
 
     private void ClearBatteryCard()
     {
-        BatteryValueText.Text = "—";
         BatteryCardMeter.Fraction = 0d;
         BatteryCardMeter.Level = BatteryLevel.Unknown;
         BatteryMeterHost.Opacity = 1d;
@@ -284,9 +283,4 @@ public sealed partial class MainPage
     private static string FormatRssi(int value) =>
         value < 0 ? $"−{-(long)value} dBm" : $"{value} dBm";
 
-    private static bool HasSameEndpointSet(BluetoothDeviceModel previous, BluetoothDeviceModel current) =>
-        previous.Endpoints.Count == current.Endpoints.Count
-        && previous.Endpoints.All(previousEndpoint => current.Endpoints.Any(currentEndpoint =>
-            SameId(previousEndpoint.Id, currentEndpoint.Id)
-            && previousEndpoint.Transport == currentEndpoint.Transport));
 }

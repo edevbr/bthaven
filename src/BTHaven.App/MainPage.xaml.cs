@@ -192,9 +192,7 @@ public sealed partial class MainPage : Page
             ["filter"] = GetSelectedFilter().ToString(),
         });
         RefreshButton.IsEnabled = false;
-        StatusInfoBar.Severity = InfoBarSeverity.Informational;
-        StatusInfoBar.IsOpen = true;
-        StatusInfoBar.Message = "Atualizando dispositivos e endpoints de áudio...";
+        ShowStatus(InfoBarSeverity.Informational, "Atualizando dispositivos e endpoints de áudio...");
 
         try
         {
@@ -210,17 +208,11 @@ public sealed partial class MainPage : Page
             }
             media.Prune(devices);
             _ = RunOperationAsync(receiver.DevicesChangedAsync);
-            var selectedCapabilityChanged = previousSelectedDevice is not null
+            if (previousSelectedDevice is not null
                 && devices.TryGetValue(previousSelectedDevice.Id, out var refreshedSelectedDevice)
-                && !DeviceCapabilityProvenance.IsSame(previousSelectedDevice, refreshedSelectedDevice);
-            if (selectedCapabilityChanged)
+                && !DeviceCapabilityProvenance.IsSame(previousSelectedDevice, refreshedSelectedDevice))
             {
-                selectionEpoch++;
-                selectedInspection = null;
-                ResetSelectedCapabilities();
-                // A proveniencia de capacidade mudou: o resultado explicito do HFP nao descreve
-                // mais o dispositivo atual.
-                ClearHfpOutcome();
+                OnSelectedCapabilitiesChanged(previousSelectedDevice, refreshedSelectedDevice);
             }
             isRefreshingDeviceInventory = true;
             try
@@ -239,10 +231,6 @@ public sealed partial class MainPage : Page
                 && devices.TryGetValue(selectedDeviceId, out var selectedDevice))
             {
                 RenderSelection(selectedDevice);
-                if (selectedCapabilityChanged)
-                {
-                    _ = RefreshSelectedDeviceCapabilitiesAsync(selectedDevice.Id, selectionEpoch);
-                }
             }
 
             // Cada direcao e enumerada por si: uma falha de render nao pode manter a lista, a
@@ -286,10 +274,11 @@ public sealed partial class MainPage : Page
                 ? "Nenhum dispositivo emparelhado foi retornado pelo Windows."
                 : $"{currentDevices.Count} dispositivo(s) observado(s).";
             var audioFailure = renderEndpointFailure ?? captureEndpointFailure;
-            StatusInfoBar.Severity = audioFailure is null ? InfoBarSeverity.Informational : InfoBarSeverity.Warning;
-            StatusInfoBar.Message = audioFailure is null
+            ShowStatus(
+                audioFailure is null ? InfoBarSeverity.Informational : InfoBarSeverity.Warning,
+                audioFailure is null
                 ? $"{adapterState} Conectados: {connectedCount}; emparelhados: {pairedCount}. As alterações serão atualizadas em tempo real."
-                : $"{adapterState} Uma direção de endpoints de áudio não pôde ser enumerada; o relatório de setup mostra qual.";
+                : $"{adapterState} Não foi possível listar parte dos dispositivos de áudio; o Diagnóstico mostra qual.");
             logger.Info("App.Refresh.Completed", new Dictionary<string, object?>
             {
                 ["total"] = currentDevices.Count,
@@ -307,8 +296,7 @@ public sealed partial class MainPage : Page
         catch (Exception exception)
         {
             logger.Error("App.Refresh.Failed", exception);
-            StatusInfoBar.Severity = InfoBarSeverity.Error;
-            StatusInfoBar.Message = $"Não foi possível atualizar os dispositivos: {exception.Message}";
+            ShowStatus(InfoBarSeverity.Error, $"Não foi possível atualizar os dispositivos: {exception.Message}");
         }
         finally
         {
@@ -384,8 +372,7 @@ public sealed partial class MainPage : Page
             return;
         }
 
-        StatusInfoBar.Severity = InfoBarSeverity.Warning;
-        StatusInfoBar.Message = $"O watcher de dispositivos foi interrompido ({exception.Message}); a lista foi relida e a leitura ao vivo será religada.";
+        ShowStatus(InfoBarSeverity.Warning, $"A leitura ao vivo dos dispositivos foi interrompida ({exception.Message}); a lista foi relida e a leitura será religada.");
     }
 
     private void ApplyDeviceChange(BluetoothDeviceChange change)
@@ -402,7 +389,6 @@ public sealed partial class MainPage : Page
         });
 
         var selectedDeviceUpdated = false;
-        var selectedCapabilityChanged = false;
         var connectionChanged = false;
         var refreshChangedDeviceTelemetry = false;
         var replaceInFlightTelemetry = false;
@@ -437,8 +423,6 @@ public sealed partial class MainPage : Page
             _ = RunOperationAsync(receiver.DevicesChangedAsync);
             var connectionProvenanceChanged = previousDevice is not null
                 && !DeviceCapabilityProvenance.IsSameConnection(previousDevice, change.Device);
-            var capabilityProvenanceChanged = previousDevice is not null
-                && !DeviceCapabilityProvenance.IsSame(previousDevice, change.Device);
             replaceInFlightTelemetry = connectionProvenanceChanged;
             refreshChangedDeviceTelemetry = previousDevice is null || connectionProvenanceChanged;
             connectionChanged = previousDevice is null
@@ -447,19 +431,15 @@ public sealed partial class MainPage : Page
                 || previousDevice.IsPaired != change.Device.IsPaired;
             listeningChanged |= previousDevice is null || previousDevice.IsPaired != change.Device.IsPaired;
             selectedDeviceUpdated = SameId(selectedDeviceId, change.DeviceId);
-            selectedCapabilityChanged = selectedDeviceUpdated && capabilityProvenanceChanged;
             if (connectionProvenanceChanged)
             {
                 batteryTelemetry.Invalidate(change.Device.Id);
             }
-            if (selectedCapabilityChanged)
+            if (selectedDeviceUpdated
+                && previousDevice is not null
+                && !DeviceCapabilityProvenance.IsSame(previousDevice, change.Device))
             {
-                selectionEpoch++;
-                selectedInspection = null;
-                ResetSelectedCapabilities();
-                // A proveniencia de capacidade mudou: o resultado explicito do HFP nao descreve
-                // mais o dispositivo atual.
-                ClearHfpOutcome();
+                OnSelectedCapabilitiesChanged(previousDevice, change.Device);
             }
 
             if (selectedDeviceUpdated)
@@ -499,10 +479,6 @@ public sealed partial class MainPage : Page
             && devices.TryGetValue(selectedDeviceId, out var selectedDevice))
         {
             RenderSelection(selectedDevice);
-            if (selectedCapabilityChanged)
-            {
-                _ = RefreshSelectedDeviceCapabilitiesAsync(selectedDevice.Id, selectionEpoch);
-            }
         }
         if (change.Kind == BluetoothDeviceChangeKind.Removed)
         {
@@ -527,7 +503,7 @@ public sealed partial class MainPage : Page
             {
                 if (!disposed && media.ApplyState(state, targetId, devices))
                 {
-                    RecordTimeline(SessionTimelineKind.MediaAudio, media.ActiveDeviceId ?? selectedDeviceId, $"Sink A2DP: {state}");
+                    RecordTimeline(SessionTimelineKind.MediaAudio, media.ActiveDeviceId ?? selectedDeviceId, $"Áudio do telefone: {TechnicalText.Describe(state.ToString())}");
                     RefreshRows();
                 }
             }))
@@ -557,10 +533,10 @@ public sealed partial class MainPage : Page
     }
 
 
-    private Task RefreshSelectedDeviceCapabilitiesAsync(string deviceId, long epoch) =>
-        RunOperationAsync(() => RefreshSelectedDeviceCapabilitiesCoreAsync(deviceId, epoch));
+    private Task RefreshSelectedDeviceCapabilitiesAsync(string deviceId, long epoch, bool mediaOnly = false) =>
+        RunOperationAsync(() => RefreshSelectedDeviceCapabilitiesCoreAsync(deviceId, epoch, mediaOnly));
 
-    private async Task RefreshSelectedDeviceCapabilitiesCoreAsync(string deviceId, long epoch)
+    private async Task RefreshSelectedDeviceCapabilitiesCoreAsync(string deviceId, long epoch, bool mediaOnly)
     {
         // A etapa fica fora do try: o catch precisa saber qual superficie falhou para preservar o
         // que ja foi confirmado antes dela.
@@ -597,6 +573,10 @@ public sealed partial class MainPage : Page
             a2dpMatchCount = matchingTargets.Length;
             RenderA2dpTargetText(device);
             RenderMediaAudioButtonState(device, allowRediscovery: false);
+            if (mediaOnly)
+            {
+                return;
+            }
 
             IReadOnlyList<PhoneLineTransportModel> hfpTargets = [];
             var matchingHfpTargets = Array.Empty<PhoneLineTransportModel>();
@@ -624,9 +604,9 @@ public sealed partial class MainPage : Page
                     : "Verificar chamadas";
                 HfpTransportText.Text = matchingHfpTargets.Length switch
                 {
-                    1 => $"Transporte HFP confirmado: {matchingHfpTargets[0].AudioRoutingStatus}",
+                    1 => $"Transporte HFP confirmado: {TechnicalText.Describe(matchingHfpTargets[0].AudioRoutingStatus)}",
                     > 1 => $"Transportes HFP ambíguos: {matchingHfpTargets.Length}; ação não iniciada.",
-                    _ => "Nenhum PhoneLineTransportDevice correspondeu a este dispositivo.",
+                    _ => "Nenhum transporte de chamadas do Windows corresponde a este dispositivo.",
                 };
                 HfpStatusInfoBar.Severity = selectedHfpTransportId is null
                     ? InfoBarSeverity.Warning
@@ -693,6 +673,16 @@ public sealed partial class MainPage : Page
             // so a superficie da etapa que falhou volta a ser uma reconsulta explicita. Uma falha
             // de HFP ou de volume remoto nao pode desabilitar um alvo A2DP ja confirmado.
             var hfpApplicable = device?.Category == BluetoothDeviceCategory.Smartphone;
+            if (mediaOnly)
+            {
+                NoteA2dpFailure(exception);
+                selectedA2dpDeviceId = null;
+                a2dpMatchCount = -1;
+                RenderA2dpTargetText(device);
+                RenderMediaAudioButtonState(device, allowRediscovery: true);
+                return;
+            }
+
             remoteVolumeStatus = null;
             RemoteVolumeSlider.IsEnabled = false;
             RemoteVolumeButton.IsEnabled = false;
@@ -823,6 +813,7 @@ public sealed partial class MainPage : Page
 
     private async Task ShowDiagnosticsCoreAsync()
     {
+        if (IsDialogOpen()) return;
         DiagnosticsButton.IsEnabled = false;
         logger.Info("App.Diagnostics.Opened");
         try
@@ -850,11 +841,10 @@ public sealed partial class MainPage : Page
                               ? $"Endpoints de entrada ativos: {captureEndpointList.Count}\n"
                               : $"Endpoints de entrada: falha na enumeração ({captureFailure})\n") +
                           $"Logs: {logger.LogDirectory}\n" +
-                          "HFP: o botão executa RequestAccessAsync e registra o resultado real\n" +
-                          "Privacidade: IDs, nomes e endereços são redigidos no ZIP. Incluídos: o snapshot de diagnóstico da bateria (valor atual, carga e origem), as observações da inspeção e a lista de endpoints. Excluídos: apelidos, favoritos e buscas; o histórico opt-in de bateria, os alertas e a linha do tempo da sessão; buffers e métricas de áudio; números de telefone. O ZIP fica local: não existe envio automático.\n\n" +
-                          "Relatório de setup\n" +
-                          FormatSetupHealthReport(health) + "\n\n" +
-                          "A atividade de sinal não é observável por esta API: endpoint ativo ou padrão não indica atividade nem audibilidade.";
+                          "HFP: o botão pede a permissão ao Windows e registra a resposta real\n" +
+                          "Privacidade: IDs, nomes e endereços são redigidos no ZIP. Incluídos: a leitura atual da bateria (valor, carga e origem), as observações da inspeção e a lista de endpoints. Excluídos: apelidos, favoritos e buscas; o histórico opcional de bateria, os alertas e a linha do tempo da sessão; buffers e métricas de áudio; números de telefone. O ZIP fica local: não existe envio automático.\n\n" +
+                          "Relatório de configuração\n" +
+                          FormatSetupHealthReport(health);
             logger.Info("App.Diagnostics.HealthReport", new Dictionary<string, object?>
             {
                 ["lineCount"] = health.Lines.Count,
@@ -880,8 +870,7 @@ public sealed partial class MainPage : Page
             if (await ShowDialogAsync(dialog) == ContentDialogResult.Primary)
             {
                 var path = await diagnosticsExporter.ExportAsync(lifetime.Token);
-                StatusInfoBar.Severity = InfoBarSeverity.Success;
-                StatusInfoBar.Message = $"Diagnósticos exportados localmente para: {path}";
+                ShowStatus(InfoBarSeverity.Success, $"Diagnósticos exportados localmente para: {path}");
             }
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
@@ -890,8 +879,7 @@ public sealed partial class MainPage : Page
         catch (Exception exception)
         {
             logger.Error("App.Diagnostics.Failed", exception);
-            StatusInfoBar.Severity = InfoBarSeverity.Error;
-            StatusInfoBar.Message = $"Falha ao gerar diagnósticos: {exception.Message}";
+            ShowStatus(InfoBarSeverity.Error, $"Falha ao gerar diagnósticos: {exception.Message}");
         }
         finally
         {
@@ -904,6 +892,7 @@ public sealed partial class MainPage : Page
 
     private async Task ShowLogsCoreAsync()
     {
+        if (IsDialogOpen()) return;
         // A leitura percorre arquivos de log (dezenas de MiB no pior caso): sai do dispatcher
         // da UI, que so monta o dialogo depois de receber a janela de linhas pronta. A janela
         // redigida e a padrao e e tambem a que a copia usa.
@@ -1019,8 +1008,7 @@ public sealed partial class MainPage : Page
             var package = new DataPackage();
             package.SetText(FormatLogLines(redacted));
             Clipboard.SetContent(package);
-            StatusInfoBar.Severity = InfoBarSeverity.Success;
-            StatusInfoBar.Message = "Logs redigidos copiados; os pseudônimos são desta leitura e não são persistidos.";
+            ShowStatus(InfoBarSeverity.Success, "Logs redigidos copiados; os pseudônimos são desta leitura e não são persistidos.");
             logger.Info("App.LogViewer.Copied", new Dictionary<string, object?>
             {
                 ["redacted"] = true,
@@ -1030,15 +1018,23 @@ public sealed partial class MainPage : Page
         catch (Exception exception)
         {
             logger.Error("App.LogViewer.CopyFailed", exception);
-            StatusInfoBar.Severity = InfoBarSeverity.Warning;
-            StatusInfoBar.Message = "Não foi possível copiar os logs; consulte Logs.";
+            ShowStatus(InfoBarSeverity.Warning, "Não foi possível copiar os logs; consulte Logs.");
         }
+    }
+
+    // WinUI allows one ContentDialog at a time. Checked before the work that fills a dialog, and
+    // again when showing it, because another one can open meanwhile.
+    private bool IsDialogOpen()
+    {
+        if (activeDialog is null) return false;
+        ShowStatus(InfoBarSeverity.Warning, "Feche a janela que já está aberta no BTHaven e tente de novo.");
+        return true;
     }
 
     private async Task<ContentDialogResult> ShowDialogAsync(ContentDialog dialog)
     {
         lifetime.Token.ThrowIfCancellationRequested();
-        if (activeDialog is not null) return ContentDialogResult.None;
+        if (IsDialogOpen()) return ContentDialogResult.None;
         activeDialog = dialog;
         try { return await dialog.ShowAsync(); }
         finally { activeDialog = null; }
@@ -1089,8 +1085,7 @@ public sealed partial class MainPage : Page
             // (alvo HFP, InfoBar, volume) e descartado antes, para que uma falha nao deixe
             // alvos antigos acionaveis.
             ResetSelectedCapabilities();
-            StatusInfoBar.Severity = InfoBarSeverity.Informational;
-            StatusInfoBar.Message = "Consultando o alvo A2DP deste dispositivo novamente.";
+            ShowStatus(InfoBarSeverity.Informational, "Consultando o alvo A2DP deste dispositivo novamente.");
             _ = RefreshSelectedDeviceCapabilitiesAsync(requestedDeviceId, epoch);
             return;
         }
@@ -1120,12 +1115,13 @@ public sealed partial class MainPage : Page
                 ["outputEndpointId"] = endpoint?.Id,
                 ["outputIsDefault"] = endpoint?.IsDefault,
             });
-            StatusInfoBar.Severity = connected ? InfoBarSeverity.Success : InfoBarSeverity.Error;
-            StatusInfoBar.Message = connected
+            ShowStatus(
+                connected ? InfoBarSeverity.Success : InfoBarSeverity.Error,
+                connected
                 ? endpoint?.IsDefault == true
                     ? "A2DP ativo. Reproduza mídia no telefone; o Windows deve entregá-la ao headset padrão."
                     : "A2DP ativo, mas o endpoint escolhido não é o padrão do Windows; altere o padrão para ouvir no headset."
-                : "O Windows não abriu a conexão A2DP; consulte Logs para o HRESULT.";
+                : "O Windows não abriu a conexão A2DP; consulte Logs para o HRESULT.");
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
         {
@@ -1141,8 +1137,7 @@ public sealed partial class MainPage : Page
             {
                 return;
             }
-            StatusInfoBar.Severity = InfoBarSeverity.Error;
-            StatusInfoBar.Message = "Falha ao ativar o áudio; o HRESULT e a stack trace foram gravados nos Logs.";
+            ShowStatus(InfoBarSeverity.Error, "Falha ao ativar o áudio; os detalhes do erro estão nos Logs.");
         }
         finally
         {
@@ -1307,13 +1302,14 @@ public sealed partial class MainPage : Page
             // O relatorio de saude so sai de "nao avaliado" com o resultado desta acao explicita,
             // e esse resultado (mesmo uma negativa) substitui a falha anterior da mesma etapa.
             hfpActivationFailure = null;
-            hfpActivationResult = $"{result.Status} (0x{result.HResult:X8})";
+            var hfpStatus = TechnicalText.Describe(result.Status);
+            hfpActivationResult = result.HResult is null ? hfpStatus : $"{hfpStatus} ({result.HResult})";
             HfpStatusInfoBar.Severity = result.Succeeded ? InfoBarSeverity.Success : InfoBarSeverity.Warning;
-            HfpStatusInfoBar.Title = result.Succeeded ? "HFP ativo" : $"HFP: {result.Status}";
+            HfpStatusInfoBar.Title = result.Succeeded ? "HFP ativo" : $"HFP: {hfpStatus}";
             HfpStatusInfoBar.Message = result.Succeeded
                 ? result.Message ?? "Transporte HFP conectado."
-                : $"{(result.Message is null ? string.Empty : result.Message + " ")}AccessStatus={result.AccessStatus ?? "unknown"}{(result.HResult is null ? string.Empty : $" HRESULT={result.HResult}")}. Consulte Logs para HRESULT e stack trace.";
-            HfpTransportText.Text = $"Transporte HFP: {result.Status}; conectado={result.IsConnected}; registrado={result.IsRegistered}";
+                : $"{(result.Message is null ? string.Empty : result.Message + " ")}Permissão: {TechnicalText.Describe(result.AccessStatus)}.{(result.HResult is null ? string.Empty : $" Código do erro: {result.HResult}.")} Os detalhes estão nos Logs.";
+            HfpTransportText.Text = $"Transporte HFP: {hfpStatus}. Conectado: {TechnicalText.YesNo(result.IsConnected)}. Registrado: {TechnicalText.YesNo(result.IsRegistered)}.";
             logger.Info("App.HFP.EnableButton.Completed", new Dictionary<string, object?>
             {
                 ["deviceId"] = device.Id,
@@ -1360,8 +1356,8 @@ public sealed partial class MainPage : Page
             HfpStatusInfoBar.Severity = InfoBarSeverity.Error;
             HfpStatusInfoBar.Title = activationStarted ? "Falha ao ativar HFP" : "Falha ao consultar o HFP";
             HfpStatusInfoBar.Message = activationStarted
-                ? "A ativação falhou; o HRESULT e a stack trace foram gravados nos Logs."
-                : "A reconsulta do transporte HFP falhou; o HRESULT e a stack trace foram gravados nos Logs.";
+                ? "A ativação falhou; os detalhes do erro estão nos Logs."
+                : "A reconsulta do transporte HFP falhou; os detalhes do erro estão nos Logs.";
         }
         finally
         {
@@ -1440,12 +1436,7 @@ public sealed partial class MainPage : Page
         AudioView.Visibility = showAudio ? Visibility.Visible : Visibility.Collapsed;
         ActivityView.Visibility = showActivity ? Visibility.Visible : Visibility.Collapsed;
         DiagnosticsView.Visibility = showDiagnostics ? Visibility.Visible : Visibility.Collapsed;
-        if (showActivity)
-        {
-            // A aba reconstroi a janela visivel com o que chegou desde a ultima vez que esteve
-            // aberta; o feed em memoria ja recebeu os eventos em segundo plano.
-            RefreshActivitySurface();
-        }
+        SetActivityVisible(showActivity);
         if (showDiagnostics)
         {
             // As superficies de sessao so se atualizam enquanto estao visiveis (caminho rapido
@@ -1472,10 +1463,11 @@ public sealed partial class MainPage : Page
             ["isActive"] = endpoint.IsActive,
             ["format"] = endpoint.Format,
         });
-        StatusInfoBar.Severity = endpoint.IsDefault ? InfoBarSeverity.Informational : InfoBarSeverity.Warning;
-        StatusInfoBar.Message = endpoint.IsDefault
+        ShowStatus(
+            endpoint.IsDefault ? InfoBarSeverity.Informational : InfoBarSeverity.Warning,
+            endpoint.IsDefault
             ? $"Endpoint padrão observado: {endpoint.Name}."
-            : $"Endpoint selecionado: {endpoint.Name}, mas ele não é o padrão do Windows; A2DP público usa o endpoint padrão.";
+            : $"Endpoint selecionado: {endpoint.Name}, mas ele não é o padrão do Windows; A2DP público usa o endpoint padrão.");
     }
 
     private void RenderSelection(BluetoothDeviceModel device)
@@ -1491,14 +1483,14 @@ public sealed partial class MainPage : Page
         // O apelido e a exibicao escolhida pelo usuario; a identidade segue no Id real.
         SelectedDeviceName.Text = PreferenceFor(device.Id).DisplayName(device.Name);
         SelectedDeviceSubtitle.Text =
-            $"{BluetoothDeviceTextFormatter.FormatCategory(device.Category)} · {BluetoothDeviceTextFormatter.FormatTransport(device.Transport)}";
+            $"{BluetoothDeviceTextFormatter.FormatCategory(device.Category)}, {BluetoothDeviceTextFormatter.FormatTransport(device.Transport)}";
         var connectedEndpointCount = device.Endpoints.Count(endpoint => endpoint.IsConnected == true);
         ConnectionStateText.Text = device.IsConnected
             ? "Conectado"
             : device.IsPaired && device.IsPresent
-                ? "Emparelhado / presente"
+                ? "Emparelhado, presente"
                 : device.IsPaired
-                    ? "Emparelhado / desconectado"
+                    ? "Emparelhado, desconectado"
                     : "Desconectado";
         ConnectionDotOn.Visibility = device.IsConnected ? Visibility.Visible : Visibility.Collapsed;
         ConnectionDotOff.Visibility = device.IsConnected ? Visibility.Collapsed : Visibility.Visible;
@@ -1507,10 +1499,11 @@ public sealed partial class MainPage : Page
         ConnectionTransportText.Text =
             BluetoothEndpointSelection.SelectPreferredConnection(device) is { } preferredEndpoint
                 ? BluetoothDeviceTextFormatter.FormatTransport(preferredEndpoint.Transport)
-                    + (connectedEndpointCount > 1 ? $" · {connectedEndpointCount} endpoints ativos" : string.Empty)
+                    + (connectedEndpointCount > 1 ? $", {connectedEndpointCount} endpoints ativos" : string.Empty)
                 : "Não exposto pelo Windows";
-        // 0 dBm e o valor que o Windows devolve quando nao conhece o sinal; exibi-lo como medida seria um numero inventado.
-        RssiText.Text = device.Rssi is int rssi && rssi != 0 ? FormatRssi(rssi) : "Não exposto pelo Windows";
+        // The live inventory never asks for the signal (it would keep the radio scanning); a finished
+        // inspection of this device fills it in below.
+        RssiText.Text = "Medido só na inspeção";
         DeviceObservedText.Text = device.LastUpdated.ToLocalTime().ToString("HH:mm:ss");
         AddressText.Text = device.Address ?? "Não exposto pelo Windows";
         ContainerIdText.Text = device.ContainerId ?? "Não exposto pelo Windows";
@@ -1543,21 +1536,8 @@ public sealed partial class MainPage : Page
         SelectedDevicePane.DataContext = null;
         SelectedDeviceName.Text = "Selecione um dispositivo";
         SelectedDeviceSubtitle.Text = "Escolha um dispositivo na lista para ver a bateria, o áudio e os detalhes.";
-        ConnectionStateText.Text = "—";
-        ConnectionDotOn.Visibility = Visibility.Collapsed;
-        ConnectionDotOff.Visibility = Visibility.Collapsed;
-        TransportText.Text = "—";
-        ConnectionTransportText.Text = "—";
-        RssiText.Text = "—";
-        DeviceObservedText.Text = "—";
-        AddressText.Text = "—";
-        ContainerIdText.Text = "—";
+        // The detail panels are collapsed above and RenderSelection rewrites every value in them.
         ClearBatteryCard();
-        BatteryTelemetryStatusText.Text = "—";
-        BatterySourceText.Text = "—";
-        BatteryConfidenceText.Text = "—";
-        BatteryObservedText.Text = "—";
-        CapabilitiesText.Text = "—";
         selectedInspection = null;
         remoteVolumeStatus = null;
         selectedA2dpDeviceId = null;
@@ -1587,15 +1567,10 @@ public sealed partial class MainPage : Page
     private static string DescribeDeviceChange(BluetoothDeviceChange change) => change.Kind switch
     {
         BluetoothDeviceChangeKind.Removed => "Removido do Windows",
-        _ => $"{(change.Kind == BluetoothDeviceChangeKind.Added ? "Adicionado" : "Atualizado")} · "
-            + $"conectado: {YesNo(change.Device?.IsConnected)} · presente: {YesNo(change.Device?.IsPresent)} · emparelhado: {YesNo(change.Device?.IsPaired)}",
-    };
-
-    private static string YesNo(bool? value) => value switch
-    {
-        true => "sim",
-        false => "não",
-        _ => "desconhecido",
+        _ => $"{(change.Kind == BluetoothDeviceChangeKind.Added ? "Adicionado" : "Atualizado")}, "
+            + $"conectado: {TechnicalText.YesNo(change.Device?.IsConnected)}, "
+            + $"presente: {TechnicalText.YesNo(change.Device?.IsPresent)}, "
+            + $"emparelhado: {TechnicalText.YesNo(change.Device?.IsPaired)}",
     };
 
     private void ResetInspectionSurface()
@@ -1645,8 +1620,8 @@ public sealed partial class MainPage : Page
         };
         RemoteVolumeInfoBar.Message = status.Message ?? "O Windows não retornou uma explicação adicional.";
         RemoteVolumeStatusText.Text = level is float shownLevel
-            ? $"Volume remoto: {shownLevel:P0} · origem: {status.Source}"
-            : $"Volume remoto: {status.Availability} · origem: {status.Source}";
+            ? $"Volume remoto: {shownLevel:P0}. Origem: {status.Source}."
+            : $"Volume remoto: {TechnicalText.Describe(status.Availability.ToString())}. Origem: {status.Source}.";
         RemoteVolumeSlider.IsEnabled = canControl;
         RemoteVolumeButton.IsEnabled = canControl;
     }
@@ -1655,6 +1630,10 @@ public sealed partial class MainPage : Page
     {
         InspectionStatusText.Text = $"Concluída em {snapshot.ObservedAt.ToLocalTime():HH:mm:ss}: {snapshot.Endpoints.Count} endpoint(s), {snapshot.GattServices.Count} GATT, {snapshot.RfcommServices.Count} RFCOMM, {snapshot.Diagnostics.Count} diagnóstico(s).";
         InspectionTextBox.Text = BluetoothInspectionTextFormatter.Format(snapshot);
+        // 0 dBm e o valor que o Windows devolve quando nao conhece o sinal; exibi-lo como medida seria um numero inventado.
+        RssiText.Text = snapshot.Rssi is int rssi && rssi != 0
+            ? $"{FormatRssi(rssi)} às {snapshot.ObservedAt.ToLocalTime():HH:mm}"
+            : "O Windows não informou na inspeção";
         RenderRemoteVolumeStatus(snapshot.RemoteVolume);
     }
 

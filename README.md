@@ -19,14 +19,16 @@ provenance, A2DP media playback from a paired phone, and an evidence-gated inves
 > **Project status:** the WinUI 3 shell, structured local logs, diagnostics export, device enumeration,
 > layered battery providers, the A2DP service, endpoint inventory, controlled A2DP reconnect, opt-in battery
 > history/alerts, an in-session timeline and a setup/health report are implemented and build on Windows
-> (history from 2026-08-30 to the latest commit, 2026-09-27). The dated probe ledger
+> (last reviewed 2026-12-22). The dated probe ledger
 > [`docs/probe-results.md`](docs/probe-results.md) is a **historical snapshot** from `2026-09-01` at commit
 > `606606e`; it was not re-measured for later revisions.
 
 > [!IMPORTANT]
 > **Call audio is not working, and the app says so.** On the development machine the HFP transport is found
 > but `RequestAccessAsync()` returns `DeniedBySystem` and `RegisterApp()` fails with `0x80070005`; the A2DP
-> target opens with `Success`, but audible playback has not been listened to yet; battery is `unavailable`
+> target opens with `Success` and field use reported sound only after closing and reopening the audio. Since
+> 2026-12-22 the app opens the audio by itself when Windows connects the phone; that has automated tests but
+> no field measurement yet. Battery is `unavailable`
 > whenever no source exposes a trustworthy value — **no percentage is ever synthesized**. Positive Bluetooth
 > media, battery and HFP results require real hardware.
 
@@ -38,12 +40,12 @@ provenance, A2DP media playback from a paired phone, and an evidence-gated inves
 | **Device detail** | Connection state, transport, address, `ContainerId`, battery value and source, observed capabilities; detailed on-demand inspection (Windows properties, GATT, RFCOMM) |
 | **Battery** | Provider chain showing source, confidence and observation time; `unavailable` when no source is trustworthy |
 | **Media audio (A2DP)** | Official `AudioPlaybackConnection` path for the selected phone, Windows output endpoint selector with a warning when it is not the system default; BTHaven never pairs, connects or disconnects Bluetooth — it only opens or closes the A2DP audio of a device Windows already reports as connected |
-| **Audio started by the phone** | On by default: keeps a started, unopened `AudioPlaybackConnection` for every paired A2DP source while the app runs (tray-only included), so the phone can connect from its own Bluetooth menu; without it Windows offers the phone no media profile and the phone drops the link after 3-4 s |
+| **Automatic phone audio** | On by default: the phone connects (from its own Bluetooth menu or from Windows) and the PC opens the audio by itself, trying right away and again after 2, 5 and 10 s. While the app runs (tray-only included) it keeps a started `AudioPlaybackConnection` for every paired A2DP source, because without one Windows offers the phone no media profile and the phone drops the link after 3-4 s. Each connection is opened once: audio closed by the user or the phone stays closed until the phone reconnects, and another device that is playing is never interrupted |
 | **A2DP reconnect** | Capped backoff schedule (1, 2, 5, 10, 30, 60 s), per-device preference persisted locally, **off by default**; arms only after discovery confirms a connected, media-eligible target, follows the Windows link and waits 3 s on a disconnected-to-connected transition before opening from the PC |
 | **Search, pins, aliases** | Local search over name, alias, id and address; pins and favorites in a deterministic pinned-first order; display-only alias that never replaces the real device id |
 | **Battery history and alerts** | Opt-in; low-battery alert at 20% (re-arm at 25%), at most one *attempted* notification per device per hour in the current session; built only from real readings, kept in memory, excluded from exports |
 | **Session timeline** | Bounded, in-memory timeline of device, battery and A2DP observations |
-| **Activity tab** | Live feed of the same structured events written to the JSONL log: device connection/disconnection with connected duration, A2DP open/close/retry, battery and usage events, category filters, an "only this device" filter and a session summary (connections, disconnections, alerts, live events); bounded in memory and clearing it never deletes log files |
+| **Activity tab** | Live feed of the same structured events written to the JSONL log: device connection/disconnection with connected duration, A2DP open/close/retry, battery and usage events, category filters, an "only this device" filter and a session summary (connections, disconnections, alerts, live events); ordered by event time, bounded in memory and clearing it never deletes log files |
 | **Session summary on exit** | Shutdown writes an `App.Session.Ended` entry with uptime, connection counts, alerts and the A2DP state |
 | **Diagnostics** | Truthful setup/health report (adapter, OS/runtime/package, render/capture endpoints, A2DP state; HFP shown as gated/not assessed until its explicit button runs), log viewer with redaction toggle, diagnostics ZIP export (schema 5) with a privacy/completeness `manifest.json` |
 | **Phone calls** | A button that calls the real `PhoneLineTransportDevice` access/registration path and reports the actual system result |
@@ -156,7 +158,8 @@ and no HFP activation).
 ```text
 DEVICE ENUMERATION: PASS    (paired Android phone observed; Classic endpoint connected)
 BATTERY:            PARTIAL (Windows controller absent; association/GATT sources unavailable)
-A2DP SINK:          PARTIAL (official target opened with Success; audible playback not yet listened to)
+A2DP SINK:          PARTIAL (official target opened with Success; sound reported only after a manual reopen;
+                             automatic open of 2026-12-22 not measured in the field yet)
 HFP PHONE LINK:     BLOCKED (transport found, access DeniedBySystem, RegisterApp 0x80070005)
 HFP CALL AUDIO:     BLOCKED (registration/connect and bidirectional call test not available)
 ```
@@ -167,7 +170,8 @@ Known limitations:
 - Battery is `unavailable` whenever no source exposes a trustworthy value, and no percentage is ever synthesized.
 - **A2DP:** `OpenAsync()` returned `Success` for the paired phone, but that is transport evidence, not audible
   evidence. The public API routes to the Windows default render endpoint and exposes no arbitrary
-  per-connection WASAPI endpoint selector. Audible end-to-end playback is still an open acceptance step.
+  per-connection WASAPI endpoint selector. Timing the first sound after an automatic open, on a real phone, is
+  still an open acceptance step.
 - **HFP:** the runtime type and `CallsPhoneContract` v5 exist and a concrete Bluetooth transport is enumerated,
   but `RequestAccessAsync()` returns `DeniedBySystem` and `RegisterApp()` raises `UnauthorizedAccessException`
   (`HRESULT 0x80070005`). The restricted `phoneLineTransportManagement` capability is deliberately not declared
@@ -219,6 +223,7 @@ dotnet test  tests/BTHaven.Core.Tests/BTHaven.Core.Tests.csproj -c Release
 ### 2. Build on Windows
 
 ```powershell
+# private repository: cloning asks for a login with access to it
 git clone https://git.evandro.dev.br/evandro/bthaven.git
 cd bthaven
 # add a per-user SDK to PATH if needed
@@ -278,28 +283,34 @@ dotnet run --project probes/04-phone-hfp -c Release -- --request-access --regist
   session timeline, setup/health report and settings policy. Passes on Linux x64 (verified with .NET SDK
   10.0.401).
 - `tests/BTHaven.IntegrationTests` — Windows service regression tests plus live `DeviceWatcher`, WASAPI and
-  A2DP checks. Tests tagged `RequiresHardware` are excluded from CI.
+  A2DP checks. Tests tagged `RequiresHardware` are excluded from CI, and the one that opens a real A2DP
+  connection is also skipped unless `BTHAVEN_HARDWARE_TESTS=1` and `BTHAVEN_A2DP_TARGET=<device id>` are set.
 - `probes/` — executable evidence for every restricted Windows path.
 
 The Windows-targeted projects cannot be executed on Linux or macOS; with the .NET SDK on Linux they fail closed
 (`NETSDK1100`), and `BTHaven.App` additionally needs the Windows-only XAML compiler. Compile-only success is not
 runtime evidence: enumerating a device, opening A2DP or reading a battery percentage requires Windows and real
-hardware. Run the hardware tests deliberately on a machine with the hardware attached:
+hardware. Run the hardware tests deliberately, on a machine with the hardware attached and with BTHaven closed
+(a second process opening the same A2DP target can take the audio away from the app):
 
-```text
+```powershell
+$env:BTHAVEN_HARDWARE_TESTS = '1'
+$env:BTHAVEN_A2DP_TARGET = '<device id>'
 dotnet test tests/BTHaven.IntegrationTests -c Release
 ```
 
 ## CI/CD
 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (read by Gitea Actions; run status on the repository's
-[Actions tab](https://git.evandro.dev.br/evandro/bthaven/actions)) runs on **push to `main`**,
-**pull requests** and **manual dispatch**, with read-only `contents` permission:
+[Actions tab](https://git.evandro.dev.br/evandro/bthaven/actions)) has read-only `contents` permission. The
+`core` job runs on **push to `main`**, **pull requests** and **manual dispatch**; the Windows job runs only on
+manual dispatch, because the Gitea instance has Linux runners. It needs a Windows `act_runner` registered with
+the label `windows-latest:host`. Until one exists, run the Windows build and tests locally before a push:
 
 | Job | Runner | What it does |
 |---|---|---|
 | `core` | `ubuntu-latest` | Restores the core test project with `--locked-mode` and runs `BTHaven.Core.Tests` in Release — a real build-and-run, not compile-only |
-| `build-and-test` | `windows-latest` (30 min timeout) | Restores `BTHaven.slnx` with `--locked-mode`, builds `Release`/`x64`, runs `BTHaven.Core.Tests` and the hardware-free subset of `BTHaven.IntegrationTests` (`HARDWARE_TRAIT_FILTER`), then runs `build/check-packaging-safety.ps1` (syntax-only check of the installer scripts; never installs packages nor touches certificate stores) |
+| `build-and-test` | `windows-latest`, manual only (30 min timeout) | Restores `BTHaven.slnx` with `--locked-mode`, builds `Release`/`x64`, runs `BTHaven.Core.Tests` and the hardware-free subset of `BTHaven.IntegrationTests` (`HARDWARE_TRAIT_FILTER`), then runs `build/check-packaging-safety.ps1` (syntax-only check of the installer scripts; never installs packages nor touches certificate stores) |
 
 Both jobs select the SDK through `global.json`. The `packages.lock.json` files pin the resolved dependency graph;
 when a package reference changes, restore locally and commit the updated lock file with the change. The language
@@ -310,30 +321,35 @@ version, analysis level and lock-file restore are set once in [`Directory.Build.
 Signing uses a code-signing certificate in the local store; the private key never leaves it by default.
 
 ```powershell
-# Creates or reuses a non-exportable signing certificate in CurrentUser\My and prints its thumbprint.
+# Creates a new non-exportable signing certificate in CurrentUser\My and prints its thumbprint.
+# An existing certificate is reused only when asked for: .\build\make-cert.ps1 -Thumbprint '<thumbprint>'
 .\build\make-cert.ps1
 
-# Generate a signed sideload MSIX; replace the placeholder with the printed thumbprint.
-dotnet msbuild src/BTHaven.App/BTHaven.App.csproj -t:Publish `
-  -p:Platform=x64 -p:Configuration=Release `
-  -p:GenerateAppxPackageOnBuild=true -p:UapAppxPackageBuildMode=SideloadOnly -p:AppxBundle=Never `
-  -p:AppxPackageSigningEnabled=true -p:PackageCertificateThumbprint='<thumbprint>'
+# Raise Identity Version in src\BTHaven.App\Package.appxmanifest first: Windows refuses a different build
+# that reuses an installed version (0x80073CFB). Then publish the signed sideload MSIX.
+.\build\package.ps1 -Thumbprint '<thumbprint>'
 
 # Assemble a shareable folder (must be a NEW directory; nothing existing is overwritten).
 .\build\copy-to-desktop.ps1 -PackagePath '<path-to-signed-package>.msix' -Destination '<new-folder>'
+
+# Withdraw the trust of an old or leaked certificate (elevated PowerShell; asks before each removal).
+.\build\remove-trust.ps1 -Thumbprint '<old thumbprint>'
 ```
 
 The prepared folder contains the signed package, public `.cer`, installer and signed dependencies — never a PFX.
-The end user runs `INSTALL.cmd`; only certificate import elevates, with explicit full-thumbprint confirmation
-before trusting the publisher in `LocalMachine\TrustedPeople`. `Root` is never modified. An untrusted
+The end user runs `INSTALL.cmd`, which uses `-ExecutionPolicy Bypass` for that process only (a Group Policy
+setting still wins). Only the certificate import elevates, running fixed code instead of a file from the shared
+folder, with explicit full-thumbprint confirmation before trusting the publisher in
+`LocalMachine\TrustedPeople`. `Root` is never modified. An untrusted
 certificate result is not proof of package integrity: installation requires a valid signature matching the
 expected signer after explicit trust, and dependencies require valid signatures.
 `.\build\check-packaging-safety.ps1` parses the active scripts and rejects a distribution folder carrying
 private-key material.
 
 > [!WARNING]
-> **Never share `build/msix/AppPublisher.pfx` or any other PFX.** It holds the private key that allows signing
-> packages as this publisher, and every machine that trusts the certificate would accept them.
+> **Never share a PFX.** It holds the private key that allows signing packages as this publisher, and every
+> machine that trusts the certificate would accept them. Earlier installers did ship one: create a new
+> certificate and run `remove-trust.ps1` with the old thumbprint on every machine that used them.
 
 ## Privacy
 

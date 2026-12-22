@@ -26,6 +26,8 @@ public sealed class ActivityRow
 
     public string Detail => Record.Detail;
 
+    public bool HasDetail => Record.Detail.Length > 0;
+
     public string DeviceText { get; }
 
     public string LevelGlyph => Record.Level switch

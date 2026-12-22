@@ -19,6 +19,7 @@ internal static class AppSettings
     private const string BatteryHistoryKey = "BatteryHistoryEnabled";
     // V2: a build briefly shipped this off by default; the new key drops any value saved meanwhile.
     private const string AllowIncomingConnectionsKey = "AllowIncomingA2dpConnectionsV2";
+    private const string TrayHintShownKey = "TrayHintShown";
     private const string DevicePreferencesKey = "BluetoothDevicePreferences";
 
     private static ApplicationDataContainer Settings => ApplicationData.Current.LocalSettings;
@@ -26,6 +27,18 @@ internal static class AppSettings
     private static string? ReadString(string key) => Settings.Values[key] as string;
 
     private static void WriteString(string key, string value) => Settings.Values[key] = value;
+
+    /// <summary>True only the first time: the "still running in the tray" notice is shown once.</summary>
+    public static bool TryTakeTrayHint()
+    {
+        if (ReadString(TrayHintShownKey) is not null)
+        {
+            return false;
+        }
+
+        // Not recorded means it would come back on every close: then it is not shown at all.
+        return TryWriteString(TrayHintShownKey, "1");
+    }
 
     public static string? ReadPreferredDeviceId() => ReadString(PreferredDeviceIdKey);
 
@@ -51,18 +64,21 @@ internal static class AppSettings
         BluetoothDevicePreferenceBook.Parse(ReadString(DevicePreferencesKey));
 
     /// <summary>Devolve false quando o Windows recusa a gravacao; a falha nunca derruba o clique que a pediu.</summary>
-    public static bool WriteDevicePreferences(BluetoothDevicePreferenceBook preferences)
+    public static bool WriteDevicePreferences(BluetoothDevicePreferenceBook preferences) =>
+        TryWriteString(DevicePreferencesKey, preferences.Serialize());
+
+    private static bool TryWriteString(string key, string value)
     {
         try
         {
-            WriteString(DevicePreferencesKey, preferences.Serialize());
+            WriteString(key, value);
             return true;
         }
         catch (Exception exception)
         {
             TraceDiagnosticLogger.Instance.Error("App.Settings.WriteFailed", exception, new Dictionary<string, object?>
             {
-                ["setting"] = DevicePreferencesKey,
+                ["setting"] = key,
             });
             return false;
         }

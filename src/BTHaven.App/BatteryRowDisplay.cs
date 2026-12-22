@@ -7,7 +7,7 @@ namespace BTHaven_App;
 /// Leitura de bateria no formato de interface: valor, barra, nota, e o motivo quando nao ha
 /// valor. A mesma estrutura alimenta a linha da lista, o flyout da bandeja e o cartao de
 /// detalhe, para que os tres digam sempre a mesma coisa. Sem UI e sem relogio proprio, para que
-/// "lido ontem 21:10" seja testavel. Quando nao ha porcentagem real o valor e "—": nunca se
+/// "lido ontem 21:10" seja testavel. Sem porcentagem real o valor e "Sem leitura": nunca se
 /// estima um numero, e <see cref="Headline"/>/<see cref="Explanation"/> dizem por que.
 /// </summary>
 public readonly record struct BatteryRowDisplay(
@@ -18,6 +18,7 @@ public readonly record struct BatteryRowDisplay(
     string Note,
     BatteryLevel Level)
 {
+    public const string NoReading = "Sem leitura";
     public const int LowThreshold = BatteryStatus.LowPercentage;
     public const int CriticalThreshold = BatteryStatus.CriticalPercentage;
 
@@ -68,7 +69,7 @@ public readonly record struct BatteryRowDisplay(
         var read = via is null ? $"Lida {when}." : $"Lida {when} {via}.";
 
         var display = new BatteryRowDisplay(
-            status.Percentage is int percentage ? $"{percentage}%" : "—",
+            status.Percentage is int percentage ? $"{percentage}%" : NoReading,
             status.Percentage,
             status.IsCharging,
             status.IsStale,
@@ -91,24 +92,24 @@ public readonly record struct BatteryRowDisplay(
             BatteryStatusKind.Charging => display with
             {
                 Note = "Carregando",
-                Headline = $"Carregando · {display.Value}",
+                Headline = $"Carregando, {display.Value}",
                 Explanation = $"O aparelho informou que está carregando. {read}",
             },
             BatteryStatusKind.Low => display with
             {
-                Headline = $"Bateria baixa · {display.Value}",
+                Headline = $"Bateria baixa, {display.Value}",
                 Explanation = $"Abaixo de {LowThreshold}%. Com o alerta ligado em Ajustes, o aviso chega no máximo uma vez por hora.",
             },
             BatteryStatusKind.Critical => display with
             {
-                Headline = $"Bateria crítica · {display.Value}",
+                Headline = $"Bateria crítica, {display.Value}",
                 Explanation = $"Abaixo de {CriticalThreshold}%. Carregue o aparelho em breve.",
             },
             BatteryStatusKind.PercentageUnavailable => display with
             {
                 Note = status.IsCharging ? "Carregando" : "Indisponível",
                 Headline = status.IsCharging
-                    ? "Carregando · porcentagem indisponível"
+                    ? "Carregando, porcentagem indisponível"
                     : "Porcentagem indisponível",
                 Explanation = "O aparelho informou o estado, mas não o nível.",
             },

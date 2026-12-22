@@ -48,7 +48,7 @@ public sealed class BatteryStatusDisplayTests
 
         Assert.Equal(BatteryStatusKind.Charging, display.Kind);
         Assert.Equal("Carregando", display.Note);
-        Assert.Equal("Carregando · 64%", display.Headline);
+        Assert.Equal("Carregando, 64%", display.Headline);
         Assert.True(display.IsCharging);
     }
 
@@ -58,9 +58,9 @@ public sealed class BatteryStatusDisplayTests
         var low = Display(Entry(BatteryTelemetryStatus.Available, current: State(18)), connected: true);
         var critical = Display(Entry(BatteryTelemetryStatus.Available, current: State(8)), connected: true);
 
-        Assert.Equal("Bateria baixa · 18%", low.Headline);
+        Assert.Equal("Bateria baixa, 18%", low.Headline);
         Assert.Contains("Abaixo de 20%", low.Explanation, StringComparison.Ordinal);
-        Assert.Equal("Bateria crítica · 8%", critical.Headline);
+        Assert.Equal("Bateria crítica, 8%", critical.Headline);
         Assert.Contains("Abaixo de 10%", critical.Explanation, StringComparison.Ordinal);
     }
 
@@ -96,7 +96,7 @@ public sealed class BatteryStatusDisplayTests
         var display = Display(Entry(BatteryTelemetryStatus.Loading), connected: true);
 
         Assert.Equal(BatteryStatusKind.Querying, display.Kind);
-        Assert.Equal("—", display.Value);
+        Assert.Equal("Sem leitura", display.Value);
         Assert.Equal("Consultando…", display.Headline);
         Assert.False(display.HasAction);
         Assert.Equal(string.Empty, display.ActionLabel);
@@ -117,7 +117,7 @@ public sealed class BatteryStatusDisplayTests
         var display = Display(Entry(BatteryTelemetryStatus.Unavailable), connected: false);
 
         Assert.Equal(BatteryStatusKind.Disconnected, display.Kind);
-        Assert.Equal("—", display.Value);
+        Assert.Equal("Sem leitura", display.Value);
         Assert.Equal("Conecte para ver", display.Note);
         Assert.Equal("Conecte para ver a bateria", display.Headline);
         Assert.Equal("Aparelhos desconectados não informam bateria.", display.Explanation);
@@ -131,7 +131,7 @@ public sealed class BatteryStatusDisplayTests
         var display = Display(Entry(BatteryTelemetryStatus.Unavailable), connected: true);
 
         Assert.Equal(BatteryStatusKind.NotReported, display.Kind);
-        Assert.Equal("—", display.Value);
+        Assert.Equal("Sem leitura", display.Value);
         Assert.Equal("Bateria não informada", display.Note);
         Assert.Equal("O aparelho não informou a bateria", display.Headline);
         Assert.Contains("GATT", display.Explanation, StringComparison.Ordinal);
@@ -170,7 +170,7 @@ public sealed class BatteryStatusDisplayTests
 
         Assert.All(withoutReading, display =>
         {
-            Assert.Equal("—", display.Value);
+            Assert.Equal("Sem leitura", display.Value);
             Assert.Null(display.Percentage);
             Assert.Equal(0d, display.Fraction);
             Assert.NotEqual(string.Empty, display.Headline);
@@ -214,8 +214,8 @@ public sealed class BatteryStatusDisplayTests
                 Current = State(64, charging: true, at: DateTimeOffset.Now),
             });
 
-        Assert.Contains("Bateria 74% · lido", stale.TelemetryAutomationText, StringComparison.Ordinal);
-        Assert.Contains("Bateria 64% · carregando", charging.TelemetryAutomationText, StringComparison.Ordinal);
+        Assert.Contains("Bateria 74%, lido", stale.TelemetryAutomationText, StringComparison.Ordinal);
+        Assert.Contains("Bateria 64%, carregando", charging.TelemetryAutomationText, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -20,8 +20,7 @@ public sealed partial class MainPage
         });
         if (selectedDeviceId is null || !devices.TryGetValue(selectedDeviceId, out var device))
         {
-            StatusInfoBar.Severity = InfoBarSeverity.Warning;
-            StatusInfoBar.Message = "Selecione um dispositivo antes de iniciar a inspeção.";
+            ShowStatus(InfoBarSeverity.Warning, "Selecione um dispositivo antes de iniciar a inspeção.");
             return;
         }
         var epoch = selectionEpoch;
@@ -38,10 +37,11 @@ public sealed partial class MainPage
 
             selectedInspection = snapshot;
             RenderInspection(snapshot);
-            StatusInfoBar.Severity = snapshot.Diagnostics.Any(diagnostic => diagnostic.Status == "Failed")
+            ShowStatus(
+                snapshot.Diagnostics.Any(diagnostic => diagnostic.Status == "Failed")
                 ? InfoBarSeverity.Warning
-                : InfoBarSeverity.Success;
-            StatusInfoBar.Message = $"Inspeção concluída: {snapshot.Endpoints.Count} endpoint(s), {snapshot.GattServices.Count} serviço(s) GATT, {snapshot.RfcommServices.Count} serviço(s) RFCOMM.";
+                : InfoBarSeverity.Success,
+                $"Inspeção concluída: {snapshot.Endpoints.Count} endpoint(s), {snapshot.GattServices.Count} serviço(s) GATT, {snapshot.RfcommServices.Count} serviço(s) RFCOMM.");
             logger.Info("App.InspectionButton.Completed", new Dictionary<string, object?>
             {
                 ["deviceId"] = device.Id,
@@ -66,8 +66,7 @@ public sealed partial class MainPage
             }
             InspectionStatusText.Text = "Inspeção falhou; consulte Logs.";
             InspectionTextBox.Text = $"Falha na inspeção: {exception.Message}";
-            StatusInfoBar.Severity = InfoBarSeverity.Error;
-            StatusInfoBar.Message = "A inspeção falhou; o HRESULT e a stack trace foram gravados nos Logs.";
+            ShowStatus(InfoBarSeverity.Error, "A inspeção falhou; os detalhes do erro estão nos Logs.");
         }
         finally
         {
@@ -111,10 +110,11 @@ public sealed partial class MainPage
                 var matches = BluetoothDeviceCorrelation.FindMatches(device, targets);
                 if (matches.Length != 1)
                 {
-                    StatusInfoBar.Severity = InfoBarSeverity.Warning;
-                    StatusInfoBar.Message = matches.Length == 0
+                    ShowStatus(
+                        InfoBarSeverity.Warning,
+                        matches.Length == 0
                         ? "Nenhum alvo A2DP oficial correspondeu a este dispositivo."
-                        : $"Foram encontrados {matches.Length} alvos A2DP; a conexão não foi iniciada por ambiguidade.";
+                        : $"Foram encontrados {matches.Length} alvos A2DP; a conexão não foi iniciada por ambiguidade.");
                     return;
                 }
 
@@ -129,20 +129,17 @@ public sealed partial class MainPage
                     device.Id, targetId, PreferenceFor(device.Id).AutoReconnect, lifetime.Token);
                 if (connected)
                 {
-                    StatusInfoBar.Severity = InfoBarSeverity.Success;
-                    StatusInfoBar.Message = $"Áudio A2DP ativo para {PreferenceFor(device.Id).DisplayName(device.Name)}. Reproduza mídia no telefone para exercitar o caminho.";
+                    ShowStatus(InfoBarSeverity.Success, $"Áudio A2DP ativo para {PreferenceFor(device.Id).DisplayName(device.Name)}. Reproduza mídia no telefone para exercitar o caminho.");
                 }
                 else
                 {
-                    StatusInfoBar.Severity = InfoBarSeverity.Error;
-                    StatusInfoBar.Message = "O Windows não abriu a conexão A2DP; consulte Logs para o HRESULT.";
+                    ShowStatus(InfoBarSeverity.Error, "O Windows não abriu a conexão A2DP; consulte Logs para o HRESULT.");
                 }
             }
             else if (string.Equals(media.ActiveDeviceId, device.Id, StringComparison.OrdinalIgnoreCase))
             {
                 await media.DisconnectAsync(device.Id, lifetime.Token);
-                StatusInfoBar.Severity = InfoBarSeverity.Informational;
-                StatusInfoBar.Message = "Áudio A2DP desativado.";
+                ShowStatus(InfoBarSeverity.Informational, "Áudio A2DP desativado.");
             }
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
@@ -155,8 +152,7 @@ public sealed partial class MainPage
                 ["deviceId"] = device.Id,
                 ["isOn"] = requested,
             });
-            StatusInfoBar.Severity = InfoBarSeverity.Error;
-            StatusInfoBar.Message = "Falha na ação de mídia; o HRESULT e a stack trace foram gravados nos Logs.";
+            ShowStatus(InfoBarSeverity.Error, "Falha na ação de mídia; os detalhes do erro estão nos Logs.");
         }
         finally
         {
@@ -184,8 +180,7 @@ public sealed partial class MainPage
         }
         if (remoteVolumeStatus?.CanControl != true)
         {
-            StatusInfoBar.Severity = InfoBarSeverity.Warning;
-            StatusInfoBar.Message = "O Windows não expôs um controlador oficial de volume remoto para este smartphone.";
+            ShowStatus(InfoBarSeverity.Warning, "O Windows não expôs um controlador oficial de volume remoto para este smartphone.");
             return;
         }
         var epoch = selectionEpoch;
@@ -199,8 +194,7 @@ public sealed partial class MainPage
                 return;
             }
             RenderRemoteVolumeStatus(status);
-            StatusInfoBar.Severity = status.CanControl ? InfoBarSeverity.Success : InfoBarSeverity.Warning;
-            StatusInfoBar.Message = status.Message ?? $"Volume remoto: {status.Availability}.";
+            ShowStatus(status.CanControl ? InfoBarSeverity.Success : InfoBarSeverity.Warning, status.Message ?? $"Volume remoto: {TechnicalText.Describe(status.Availability.ToString())}.");
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
         {
@@ -215,8 +209,7 @@ public sealed partial class MainPage
             {
                 return;
             }
-            StatusInfoBar.Severity = InfoBarSeverity.Error;
-            StatusInfoBar.Message = "Falha ao alterar o volume remoto; consulte Logs.";
+            ShowStatus(InfoBarSeverity.Error, "Falha ao alterar o volume remoto; consulte Logs.");
         }
         finally
         {

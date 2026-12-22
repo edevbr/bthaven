@@ -3,31 +3,29 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace BTHaven_App;
 
-// O aviso operacional nao fica aberto o tempo todo: abre quando alguem escreve uma mensagem nele
-// e some sozinho se for so informativo ou um sucesso. Avisos e erros ficam ate o usuario fechar.
-// Todos os chamadores continuam so escrevendo Severity e Message.
+// O aviso operacional nao fica aberto o tempo todo: abre a cada ShowStatus e some sozinho se for so
+// informativo ou um sucesso. Avisos e erros ficam ate o usuario fechar.
 public sealed partial class MainPage
 {
     private static readonly TimeSpan StatusAutoDismiss = TimeSpan.FromSeconds(8);
     private DispatcherQueueTimer? statusDismissTimer;
 
-    private void InitializeStatusBar()
-    {
-        StatusInfoBar.RegisterPropertyChangedCallback(InfoBar.MessageProperty, (_, _) => OnStatusMessageChanged());
+    private void InitializeStatusBar() =>
         StatusInfoBar.Closed += (_, _) => statusDismissTimer?.Stop();
-    }
 
-    private void OnStatusMessageChanged()
+    private void ShowStatus(InfoBarSeverity severity, string message)
     {
-        if (disposed || string.IsNullOrEmpty(StatusInfoBar.Message))
+        if (disposed)
         {
             return;
         }
 
+        StatusInfoBar.Severity = severity;
+        StatusInfoBar.Message = message;
         StatusInfoBar.IsOpen = true;
         statusDismissTimer ??= CreateStatusDismissTimer();
         statusDismissTimer.Stop();
-        if (StatusInfoBar.Severity is InfoBarSeverity.Informational or InfoBarSeverity.Success)
+        if (severity is InfoBarSeverity.Informational or InfoBarSeverity.Success)
         {
             statusDismissTimer.Start();
         }

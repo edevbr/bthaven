@@ -182,7 +182,7 @@ public static class SetupHealthReportBuilder
             {
                 Section = AdapterSection,
                 Label = "Adaptador padrão",
-                Value = $"disponível · Classic: {YesNo(inputs.ClassicSupported)} · LE: {YesNo(inputs.LowEnergySupported)}",
+                Value = $"disponível, Classic: {YesNo(inputs.ClassicSupported)}, LE: {YesNo(inputs.LowEnergySupported)}",
                 Status = SetupHealthStatus.Observed,
             },
         });
@@ -216,7 +216,7 @@ public static class SetupHealthReportBuilder
                 {
                     Section = AudioSection,
                     Label = "Saída (render)",
-                    Value = $"{inputs.RenderEndpoints.Count} endpoint(s) ativo(s) · "
+                    Value = $"{inputs.RenderEndpoints.Count} endpoint(s) ativo(s), "
                         + (inputs.RenderEndpoints.FirstOrDefault(endpoint => endpoint.IsDefault) is { } defaultRender
                             ? $"padrão observado: {defaultRender.Name}"
                             : "padrão não observado"),
@@ -240,12 +240,13 @@ public static class SetupHealthReportBuilder
                 });
         }
 
-        // The endpoint list says which devices Windows exposes, not whether audio is flowing.
+        // The endpoint list says which devices Windows exposes, not whether audio is flowing. The
+        // first-sound measurement runs after each open and is written to the log only.
         lines.Add(new SetupHealthLine
         {
             Section = AudioSection,
             Label = "Atividade de sinal",
-            Value = "não observável por esta API; endpoint ativo ou padrão não indica atividade nem audibilidade",
+            Value = "não faz parte deste relatório; depois de abrir o áudio, o app mede o primeiro som na saída padrão e grava só nos Logs. Endpoint ativo ou padrão não indica som",
             Status = SetupHealthStatus.NotAssessed,
         });
     }
@@ -288,7 +289,7 @@ public static class SetupHealthReportBuilder
         lines.Add(new SetupHealthLine
         {
             Section = A2dpSection,
-            Label = "Estado do sink",
+            Label = "Estado do receptor de áudio",
             Value = inputs.A2dpState is { } state ? state.ToString() : NotObserved,
             Status = inputs.A2dpState is null ? SetupHealthStatus.NotAssessed : SetupHealthStatus.Observed,
         });
@@ -305,14 +306,14 @@ public static class SetupHealthReportBuilder
                 Section = HfpSection,
                 Label = "Enumeração do transporte",
                 Value = $"falha na enumeração: {enumerationFailure}"
-                    + (inputs.HfpTypePresent is null ? string.Empty : $" · {TypePresence(inputs.HfpTypePresent)}"),
+                    + (inputs.HfpTypePresent is null ? string.Empty : $", {TypePresence(inputs.HfpTypePresent)}"),
                 Status = SetupHealthStatus.Failed,
             }
             : new SetupHealthLine
             {
                 Section = HfpSection,
                 Label = "Enumeração do transporte",
-                Value = $"{TypePresence(inputs.HfpTypePresent)} · {TransportCount(inputs.HfpTransportDeviceCount)}",
+                Value = $"{TypePresence(inputs.HfpTypePresent)}, {TransportCount(inputs.HfpTransportDeviceCount)}",
                 Status = inputs.HfpTypePresent is null && inputs.HfpTransportDeviceCount is null
                     ? SetupHealthStatus.NotAssessed
                     : SetupHealthStatus.Observed,
@@ -342,7 +343,7 @@ public static class SetupHealthReportBuilder
             {
                 Section = HfpSection,
                 Label = "Acesso/registro explícito",
-                Value = "não avaliado · a ação HFP executa RequestAccessAsync/RegisterApp sob demanda e pode ser negada pelo Windows",
+                Value = "não avaliado; o botão Verificar chamadas pede a permissão ao Windows, que pode negar",
                 Status = SetupHealthStatus.Gated,
             });
     }

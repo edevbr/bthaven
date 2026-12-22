@@ -11,7 +11,7 @@ public enum BatteryLevel
 
 /// <summary>
 /// O que a bateria de um dispositivo "diz" ao usuário. Cada valor sem porcentagem carrega o
-/// motivo, para que "—" nunca signifique três coisas diferentes.
+/// motivo, para que "Sem leitura" nunca signifique três coisas diferentes.
 /// </summary>
 public enum BatteryStatusKind
 {

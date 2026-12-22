@@ -52,7 +52,7 @@ public sealed class BatteryRowDisplayTests
     {
         var display = BatteryRowDisplay.From(Entry(current: State(null)), Now, Utc);
 
-        Assert.Equal("—", display.Value);
+        Assert.Equal("Sem leitura", display.Value);
         Assert.Null(display.Percentage);
         Assert.Equal(0d, display.Fraction);
         Assert.Equal(BatteryLevel.Unknown, display.Level);
@@ -66,10 +66,10 @@ public sealed class BatteryRowDisplayTests
         var notReported = BatteryRowDisplay.From(Entry(status: BatteryTelemetryStatus.Unavailable), Now, Utc);
 
         Assert.Equal(BatteryStatusKind.NotQueried, notQueried.Kind);
-        Assert.Equal("—", notQueried.Value);
+        Assert.Equal("Sem leitura", notQueried.Value);
         Assert.Equal("Não consultada", notQueried.Note);
         Assert.Equal(BatteryStatusKind.NotReported, notReported.Kind);
-        Assert.Equal("—", notReported.Value);
+        Assert.Equal("Sem leitura", notReported.Value);
         Assert.Equal("Bateria não informada", notReported.Note);
     }
 
@@ -78,7 +78,7 @@ public sealed class BatteryRowDisplayTests
     {
         var display = BatteryRowDisplay.From(Entry(status: BatteryTelemetryStatus.Loading), Now, Utc);
 
-        Assert.Equal("—", display.Value);
+        Assert.Equal("Sem leitura", display.Value);
         Assert.Equal("Consultando", display.Note);
     }
 
@@ -159,7 +159,7 @@ public sealed class DeviceRowHubStateTests
         var row = new DeviceRowViewModel(Device(connected: true));
 
         Assert.True(row.ShowMediaSwitch);
-        Assert.Equal("Conectado · mídia desligada", row.HubStatusText);
+        Assert.Equal("Conectado, mídia desligada", row.HubStatusText);
     }
 
     [Fact]
@@ -170,7 +170,7 @@ public sealed class DeviceRowHubStateTests
         Assert.False(row.ShowConnectButton);
         Assert.False(row.ShowMediaSwitch);
         Assert.False(row.TryBeginMediaToggle(requested: true));
-        Assert.Equal("Emparelhado · presente", row.HubStatusText);
+        Assert.Equal("Emparelhado, presente", row.HubStatusText);
     }
 
     [Fact]
@@ -180,7 +180,7 @@ public sealed class DeviceRowHubStateTests
 
         Assert.False(row.ShowConnectButton);
         Assert.False(row.ShowMediaSwitch);
-        Assert.Equal("Emparelhado · desconectado", row.HubStatusText);
+        Assert.Equal("Emparelhado, desconectado", row.HubStatusText);
     }
 
     [Fact]
@@ -190,7 +190,7 @@ public sealed class DeviceRowHubStateTests
 
         Assert.False(row.ShowMediaSwitch);
         Assert.False(row.ShowConnectButton);
-        Assert.Equal("Conectado · LE", row.HubStatusText);
+        Assert.Equal("Conectado (LE)", row.HubStatusText);
     }
 
     [Fact]
@@ -205,7 +205,7 @@ public sealed class DeviceRowHubStateTests
         Assert.Equal("Desligando áudio…", row.HubStatusText);
 
         row.CompleteMediaToggle(mediaEnabled: false);
-        Assert.Equal("Emparelhado · presente", row.HubStatusText);
+        Assert.Equal("Emparelhado, presente", row.HubStatusText);
         Assert.False(row.ShowConnectButton);
     }
 
@@ -235,7 +235,7 @@ public sealed class DeviceRowHubStateTests
         Assert.Equal(0.64, row.BatteryFraction, precision: 3);
 
         row.Update(Device(connected: true), telemetry: null, mediaEnabled: false, preference: BluetoothDevicePreference.None);
-        Assert.Equal("—", row.BatteryValueText);
+        Assert.Equal("Sem leitura", row.BatteryValueText);
         Assert.False(row.BatteryHasPercentage);
         Assert.Equal(BatteryLevel.Unknown, row.BatteryLevel);
     }
@@ -277,7 +277,7 @@ public sealed class DeviceHubTests
 
         Assert.Equal(new[] { "phone" }, hub.Connected.Select(row => row.Id));
         Assert.Equal(new[] { "speaker" }, hub.Paired.Select(row => row.Id));
-        Assert.Equal("1 conectado · 2 emparelhados", hub.Summary);
+        Assert.Equal("1 conectado, 2 emparelhados", hub.Summary);
         Assert.True(hub.HasConnected);
         Assert.True(hub.HasPaired);
     }
@@ -319,7 +319,7 @@ public sealed class DeviceHubTests
         Assert.Single(hub.Connected);
         Assert.Empty(hub.Paired);
         Assert.False(hub.HasPaired);
-        Assert.Equal("1 conectado · 1 emparelhado", hub.Summary);
+        Assert.Equal("1 conectado, 1 emparelhado", hub.Summary);
         Assert.False(hub.TryGetRow("b", out _));
     }
 
@@ -349,6 +349,20 @@ public sealed class DeviceHubTests
     }
 
     [Fact]
+    public void The_updated_stamp_moves_only_when_something_shown_changed()
+    {
+        var hub = new DeviceHub();
+        var device = Item("a", connected: true);
+        hub.Synchronize([device], Now);
+
+        hub.Synchronize([device], Now.AddSeconds(30));
+        Assert.Equal(Now, hub.LastChangedAt);
+
+        hub.Synchronize([Item("a", connected: false)], Now.AddSeconds(60));
+        Assert.Equal(Now.AddSeconds(60), hub.LastChangedAt);
+    }
+
+    [Fact]
     public void Telemetry_update_changes_only_the_affected_row_and_the_timestamp()
     {
         var hub = new DeviceHub();
@@ -357,7 +371,7 @@ public sealed class DeviceHubTests
 
         hub.UpdateTelemetry(Item("b", connected: true, battery: 41), later);
 
-        Assert.Equal("—", hub.Connected[0].BatteryValueText);
+        Assert.Equal("Sem leitura", hub.Connected[0].BatteryValueText);
         Assert.Equal("41%", hub.Connected[1].BatteryValueText);
         Assert.Equal(later, hub.LastChangedAt);
         Assert.Equal(new[] { "a", "b" }, hub.Connected.Select(row => row.Id));

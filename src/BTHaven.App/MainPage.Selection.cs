@@ -1,4 +1,5 @@
 using BTHaven.Core.Devices;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -15,13 +16,6 @@ public sealed partial class MainPage
         var visible = GetVisibleDevices();
         ReconcileRowsAndSelection(visible);
         SynchronizeHub();
-
-        logger.Debug("App.Rows.Refreshed", new Dictionary<string, object?>
-        {
-            ["filter"] = GetSelectedFilter().ToString(),
-            ["visibleCount"] = visible.Count,
-            ["knownCount"] = devices.Count,
-        });
     }
 
     private IReadOnlyList<BluetoothDeviceModel> GetVisibleDevices()
@@ -163,6 +157,7 @@ public sealed partial class MainPage
 
         selectedDeviceId = deviceId;
         selectionEpoch++;
+        CancelCapabilityRequery();
         if (deviceId is null || !devices.TryGetValue(deviceId, out var device))
         {
             ClearSelection();
@@ -189,6 +184,64 @@ public sealed partial class MainPage
         RefreshActivitySurface();
         RefreshActivitySnapshot();
         _ = RefreshSelectedDeviceCapabilitiesAsync(device.Id, selectionEpoch);
+    }
+
+    // Windows brings the profiles of a phone up one by one, each as its own update. The requery
+    // waits for the burst to end, so it does not compete with the audio that is being opened.
+    private static readonly TimeSpan CapabilityRequeryDelay = TimeSpan.FromSeconds(1.5);
+    private DispatcherQueueTimer? capabilityRequeryTimer;
+    private bool capabilityRequeryIsFull;
+
+    /// <summary>
+    /// The selected device changed in a way that matters to its capabilities. When only the link
+    /// moved, the phone transport and the remote volume stay on screen and just A2DP is asked again.
+    /// </summary>
+    private void OnSelectedCapabilitiesChanged(BluetoothDeviceModel previous, BluetoothDeviceModel current)
+    {
+        if (DeviceCapabilityProvenance.IsSameExceptConnection(previous, current))
+        {
+            if (selectedA2dpDeviceId is not null)
+            {
+                RenderMediaAudioButtonState(current, allowRediscovery: true);
+            }
+        }
+        else
+        {
+            capabilityRequeryIsFull = true;
+            selectionEpoch++;
+            selectedInspection = null;
+            ResetSelectedCapabilities();
+            // A proveniencia de capacidade mudou: o resultado explicito do HFP nao descreve
+            // mais o dispositivo atual.
+            ClearHfpOutcome();
+        }
+
+        capabilityRequeryTimer ??= CreateCapabilityRequeryTimer();
+        capabilityRequeryTimer.Stop();
+        capabilityRequeryTimer.Start();
+    }
+
+    private DispatcherQueueTimer CreateCapabilityRequeryTimer()
+    {
+        var timer = DispatcherQueue.CreateTimer();
+        timer.Interval = CapabilityRequeryDelay;
+        timer.IsRepeating = false;
+        timer.Tick += (_, _) =>
+        {
+            var mediaOnly = !capabilityRequeryIsFull;
+            capabilityRequeryIsFull = false;
+            if (!disposed && selectedDeviceId is not null)
+            {
+                _ = RefreshSelectedDeviceCapabilitiesAsync(selectedDeviceId, selectionEpoch, mediaOnly);
+            }
+        };
+        return timer;
+    }
+
+    private void CancelCapabilityRequery()
+    {
+        capabilityRequeryTimer?.Stop();
+        capabilityRequeryIsFull = false;
     }
 
     private bool IsCurrentSelection(string deviceId, long epoch) =>

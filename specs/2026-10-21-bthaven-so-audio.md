@@ -124,3 +124,14 @@ Por quê: com o app aberto o celular não consegue conectar no Windows, e o áud
 2026-10-22 — 1.0.0.3 removido e 1.0.0.4 instalado a pedido do usuário; backup de Settings/LocalState do 1.0.0.3 no scratchpad da sessão.
 2026-10-22 — ERRO DE DESENHO no T2, corrigido: com a escuta desligada o celular conectava e caía em 3–4 s (4 vezes no log de 01:36–01:37), porque o Windows não oferece perfil de mídia sem uma `AudioPlaybackConnection` iniciada. A escuta é passiva (só torna o PC receptor; quem conecta é o celular), então não violava o pedido. Padrão voltou a ligado (chave V2 mantida), rótulo sem "(avançado)", docs corrigidos. Core 179/179; Integration 248/249 (só o teste de hardware do inspetor, que exige celular conectado — igual à linha de base). Não empacotado nem instalado.
 2026-10-22 — Aberto: com a escuta ligada, desligar a chave fecha o áudio, mas a escuta recriada pode deixar o celular reabrir sozinho. Proposta: chave por aparelho = "escutar este aparelho" (desligada tira o aparelho da escuta; ligada escuta e só abre se o Windows já conectou). Aguarda ok do usuário.
+
+2026-12-22 - Causa raiz do "conecta mas não sai som": a escuta (`AudioPlaybackConnection` iniciada) era criada, mas ninguém abria o áudio. O Windows conectar o celular não abre o A2DP; o PC precisa chamar `OpenAsync`. Sem isso o som só vinha quando o usuário desligava e ligava a chave. Dois agravantes: a escuta só subia depois do inventário inteiro, e cada mudança de conexão rearmava a reconexão do zero.
+
+2026-12-22 - Novo comportamento (substitui "abrir o áudio só quando o usuário liga a chave", da seção 2): o celular conecta e o PC abre o áudio sozinho, com a opção "Aceitar áudio iniciado pelo celular" ligada (padrão).
+- Tentativas em 0, 2, 5 e 10 s, uma rodada por conexão. Áudio fechado pelo usuário ou pelo celular fica fechado até o celular reconectar. Outro aparelho tocando nunca é interrompido.
+- O BTHaven continua sem parear, conectar ou desconectar o Bluetooth.
+- A escuta sobe antes do inventário (`AudioReceiverHost`) e acompanha os alvos novos (`A2dpTargetWatcher`). Rearmar a reconexão para o mesmo alvo não faz nada.
+- Na tela, a reconsulta de recursos espera 1,5 s após a última mudança; quando só a conexão mudou, HFP e volume remoto não são refeitos.
+- "Sair" espera no máximo 5 s.
+
+2026-12-22 - Verificação: só automatizada (`LinkAutoOpenTests` e as duas suítes sem hardware). O CP2 continua aberto: falta medir `OpenResult.elapsedMs` e `FirstSignal` com o celular real.

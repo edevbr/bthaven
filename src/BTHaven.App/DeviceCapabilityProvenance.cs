@@ -13,19 +13,25 @@ internal static class DeviceCapabilityProvenance
     private const BluetoothCapabilities EligibilityMask =
         BluetoothCapabilities.MediaAudio | BluetoothCapabilities.PhoneCalls;
 
-    public static bool IsSame(BluetoothDeviceModel previous, BluetoothDeviceModel current)
+    public static bool IsSame(BluetoothDeviceModel previous, BluetoothDeviceModel current) =>
+        IsSameExceptConnection(previous, current)
+        && previous.IsPresent == current.IsPresent
+        && IsSameConnection(previous, current);
+
+    /// <summary>
+    /// Only the link moved (connected, present, endpoints up or down): the phone transport and the
+    /// remote volume found before still describe the device.
+    /// </summary>
+    public static bool IsSameExceptConnection(BluetoothDeviceModel previous, BluetoothDeviceModel current)
     {
         ArgumentNullException.ThrowIfNull(previous);
         ArgumentNullException.ThrowIfNull(current);
-
         return previous.Category == current.Category
             && previous.IsPaired == current.IsPaired
-            && previous.IsPresent == current.IsPresent
             && (previous.Capabilities & EligibilityMask) == (current.Capabilities & EligibilityMask)
             && EqualsIdentity(previous.ContainerId, current.ContainerId)
             && EqualsIdentity(previous.Address, current.Address)
-            && EqualsIdentity(previous.Name, current.Name)
-            && IsSameConnection(previous, current);
+            && EqualsIdentity(previous.Name, current.Name);
     }
 
     public static bool IsSameConnection(BluetoothDeviceModel previous, BluetoothDeviceModel current)

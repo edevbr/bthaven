@@ -87,7 +87,7 @@ public sealed partial class MainPage
             ? "Nenhum evento desta sessão para este dispositivo."
             : string.Join(
                 Environment.NewLine,
-                entries.Select(entry => $"{entry.ObservedAt.ToLocalTime():HH:mm:ss} · {TimelineKindLabel(entry.Kind)} · {entry.Summary}"));
+                entries.Select(entry => $"{entry.ObservedAt.ToLocalTime():HH:mm:ss}  {TimelineKindLabel(entry.Kind)}: {entry.Summary}"));
     }
 
     private static string TimelineKindLabel(SessionTimelineKind kind) => kind switch
@@ -172,14 +172,15 @@ public sealed partial class MainPage
 
     private static string DescribeBatterySample(BatteryHistorySample sample)
     {
-        var percentage = sample.Percentage is int value ? $"{value}%" : "porcentagem indisponível";
+        var percentage = sample.Percentage is int value ? $"Bateria {value}%" : "Bateria sem porcentagem";
         var charging = sample.IsCharging switch
         {
             true => "carregando",
             false => "não carregando",
             _ => "carga desconhecida",
         };
-        return $"Bateria {percentage} · {charging} · {sample.Source}";
+        var via = BatteryTextFormatter.FormatSource(sample.Source) is { } source ? $", lida {source}" : string.Empty;
+        return $"{percentage}, {charging}{via}";
     }
 
     private void NotifyLowBattery(string deviceId, int percentage)
@@ -216,7 +217,7 @@ public sealed partial class MainPage
             ? batteryHistoryEnabled ? "Nenhuma leitura real de bateria registrada nesta sessão." : "Desativado."
             : string.Join(
                 Environment.NewLine,
-                samples.Select(sample => $"{sample.ObservedAt.ToLocalTime():HH:mm:ss} · {DescribeBatterySample(sample)}"));
+                samples.Select(sample => $"{sample.ObservedAt.ToLocalTime():HH:mm:ss}  {DescribeBatterySample(sample)}"));
     }
 
     /// <summary>
@@ -289,7 +290,7 @@ public sealed partial class MainPage
             builder.AppendLine(group.Key);
             foreach (var line in group)
             {
-                builder.AppendLine($"  {line.Label}: {line.Value} [{SetupHealthStatusText.Describe(line.Status)}]");
+                builder.AppendLine($"  {line.Label}: {TechnicalText.Describe(line.Value)} [{SetupHealthStatusText.Describe(line.Status)}]");
             }
 
             builder.AppendLine();

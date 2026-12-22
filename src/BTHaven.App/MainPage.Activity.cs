@@ -1,6 +1,8 @@
+using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using BTHaven.Windows.Diagnostics;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
@@ -26,6 +28,11 @@ public sealed partial class MainPage
     private int sessionAudioCloses;
     private int sessionAlerts;
     private int sessionLiveEvents;
+    // Published on any thread, applied to the feed in batches on the dispatcher. While the tab is
+    // hidden nothing is dispatched: the newest entries wait here for the next time it is shown.
+    private readonly ConcurrentQueue<DiagnosticLogEntry> pendingActivity = new();
+    private volatile bool activityVisible;
+    private int activityDrainQueued;
 
     public ObservableCollection<ActivityRow> ActivityRows { get; } = [];
 
@@ -43,60 +50,97 @@ public sealed partial class MainPage
             return;
         }
 
-        var record = ActivityLog.Create(entry);
-        // The logger publishes on the writing thread; the durable write already happened, so a
-        // failed dispatcher enqueue may drop the UI row but never the log event.
-        _ = DispatcherQueue.TryEnqueue(() => AddActivityRecord(record, live: true));
+        CountSessionEvent(entry);
+        pendingActivity.Enqueue(entry);
+        while (pendingActivity.Count > ActivityFeed.Capacity && pendingActivity.TryDequeue(out _))
+        {
+        }
+
+        // The log keeps the event either way, so a refused enqueue costs at most a late row.
+        if (activityVisible
+            && Interlocked.Exchange(ref activityDrainQueued, 1) == 0
+            && !DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, ShowPendingActivity))
+        {
+            Volatile.Write(ref activityDrainQueued, 0);
+        }
     }
 
-    private void AddActivityRecord(ActivityRecord record, bool live)
+    private void CountSessionEvent(DiagnosticLogEntry entry)
     {
-        if (disposed || !activityFeed.Add(NormalizeActivityDevice(record)))
+        Interlocked.Increment(ref sessionLiveEvents);
+        switch (entry.Event)
+        {
+            case "Bluetooth.Device.Connected":
+                Interlocked.Increment(ref sessionConnections);
+                break;
+            case "Bluetooth.Device.Disconnected":
+                Interlocked.Increment(ref sessionDisconnections);
+                break;
+            case "A2DP.Connection.Opened" or "A2DP.Connection.IncomingOpened":
+                Interlocked.Increment(ref sessionAudioOpens);
+                break;
+            case "A2DP.Connection.Closed":
+                Interlocked.Increment(ref sessionAudioCloses);
+                break;
+        }
+
+        if (ActivityLog.IsAlertLevel(entry.Level))
+        {
+            Interlocked.Increment(ref sessionAlerts);
+        }
+    }
+
+    private void ShowPendingActivity()
+    {
+        // Cleared first: an entry that arrives during the batch queues the next one.
+        Volatile.Write(ref activityDrainQueued, 0);
+        if (disposed || !activityVisible)
         {
             return;
         }
 
-        if (live)
+        var deviceId = activityDeviceOnly ? selectedDeviceId : null;
+        foreach (var record in TakePendingActivity())
         {
-            sessionLiveEvents++;
-            if (record.Event.StartsWith("Bluetooth.Device.", StringComparison.Ordinal))
+            if ((!activityDeviceOnly || deviceId is not null)
+                && ActivityLog.Matches(record, activityFilter, deviceId))
             {
-                sessionConnections += record.Event == "Bluetooth.Device.Connected" ? 1 : 0;
-                sessionDisconnections += record.Event == "Bluetooth.Device.Disconnected" ? 1 : 0;
-            }
-            else if (record.Event is "A2DP.Connection.Opened" or "A2DP.Connection.IncomingOpened")
-            {
-                sessionAudioOpens++;
-            }
-            else if (record.Event == "A2DP.Connection.Closed")
-            {
-                sessionAudioCloses++;
-            }
-
-            sessionAlerts += record.IsAlert ? 1 : 0;
-        }
-
-        if (live
-            && ActivityView.Visibility == Visibility.Visible
-            && ActivityLog.Matches(record, activityFilter, activityDeviceOnly ? selectedDeviceId : null))
-        {
-            ActivityRows.Insert(0, CreateActivityRow(record));
-            while (ActivityRows.Count > ActivityRowLimit)
-            {
-                ActivityRows.RemoveAt(ActivityRows.Count - 1);
+                ActivityRows.Insert(0, CreateActivityRow(record));
             }
         }
 
+        while (ActivityRows.Count > ActivityRowLimit)
+        {
+            ActivityRows.RemoveAt(ActivityRows.Count - 1);
+        }
+
+        UpdateActivityEmptyState();
         UpdateActivitySummary();
+    }
+
+    /// <summary>Moves the waiting entries into the feed and returns the ones that were new to it.</summary>
+    private List<ActivityRecord> TakePendingActivity()
+    {
+        var added = new List<ActivityRecord>();
+        while (pendingActivity.TryDequeue(out var entry))
+        {
+            var record = NormalizeActivityDevice(ActivityLog.Create(entry));
+            if (activityFeed.Add(record))
+            {
+                added.Add(record);
+            }
+        }
+
+        return added;
     }
 
     private async Task LoadActivityHistoryAsync()
     {
-        IReadOnlyList<DiagnosticLogEntry> entries;
+        ActivityRecord[] history;
         try
         {
-            entries = await Task.Run(
-                () => logger.ReadRecentEntries(ActivityFeed.Capacity),
+            history = await Task.Run(
+                () => logger.ReadRecentEntries(ActivityFeed.Capacity).Select(ActivityLog.Create).ToArray(),
                 lifetime.Token);
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
@@ -114,28 +158,30 @@ public sealed partial class MainPage
             return;
         }
 
-        foreach (var entry in entries)
+        // Seeded events come from the file and may predate this process; only the live counters
+        // above describe the current session.
+        foreach (var record in history)
         {
-            if (disposed)
-            {
-                return;
-            }
-
-            // Seeded events come from the file and may predate this process; only the live
-            // counters above describe the current session.
-            AddActivityRecord(ActivityLog.Create(entry), live: false);
+            activityFeed.Add(NormalizeActivityDevice(record));
         }
 
         RefreshActivitySurface();
     }
 
+    private void SetActivityVisible(bool visible)
+    {
+        activityVisible = visible;
+        RefreshActivitySurface();
+    }
+
     private void RefreshActivitySurface()
     {
-        if (disposed)
+        if (disposed || !activityVisible)
         {
             return;
         }
 
+        _ = TakePendingActivity();
         var deviceId = activityDeviceOnly ? selectedDeviceId : null;
         ActivityRows.Clear();
         if (!activityDeviceOnly || deviceId is not null)
@@ -146,15 +192,20 @@ public sealed partial class MainPage
             }
         }
 
+        UpdateActivityEmptyState();
+        UpdateActivitySummary();
+    }
+
+    private void UpdateActivityEmptyState()
+    {
         var empty = ActivityRows.Count == 0;
         ActivityList.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
         ActivityEmptyText.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
-        ActivityEmptyText.Text = activityDeviceOnly && deviceId is null
+        ActivityEmptyText.Text = activityDeviceOnly && selectedDeviceId is null
             ? "Selecione um dispositivo para filtrar a atividade desta sessão."
             : activityFeed.Count == 0
                 ? "Nenhum evento carregado ainda; a próxima ação aparece aqui."
                 : "Nenhum evento corresponde ao filtro atual.";
-        UpdateActivitySummary();
     }
 
     private ActivityRow CreateActivityRow(ActivityRecord record)
@@ -228,21 +279,16 @@ public sealed partial class MainPage
             ? "Nenhum evento desta sessão para este dispositivo."
             : string.Join(
                 Environment.NewLine,
-                entries.Select(entry => $"{entry.ObservedAt.ToLocalTime():HH:mm} · {entry.Summary}"));
+                entries.Select(entry => $"{entry.ObservedAt.ToLocalTime():HH:mm}  {entry.Summary}"));
     }
 
     private void UpdateActivitySummary()
     {
-        if (disposed)
-        {
-            return;
-        }
-
         ActivitySummaryText.Text =
-            $"Sessão desde {sessionStartedAt.ToLocalTime():HH:mm} · janela: "
-            + $"{activityFeed.DeviceConnections} conexão(ões) · {activityFeed.DeviceDisconnections} desconexão(ões) · "
-            + $"{activityFeed.AudioOpens} áudio aberto(s) · {activityFeed.Alerts} alerta(s) · "
-            + $"{sessionLiveEvents} evento(s) nesta sessão";
+            $"Sessão desde {sessionStartedAt.ToLocalTime():HH:mm}, {Volatile.Read(ref sessionLiveEvents)} evento(s). "
+            + $"Nesta lista: {activityFeed.DeviceConnections} conexão(ões), "
+            + $"{activityFeed.DeviceDisconnections} desconexão(ões), "
+            + $"{activityFeed.AudioOpens} abertura(s) de áudio e {activityFeed.Alerts} alerta(s).";
         ActivityCountText.Text = $"{ActivityRows.Count} de {activityFeed.Count} evento(s)";
     }
 
@@ -292,8 +338,8 @@ public sealed partial class MainPage
 
     private void ActivityClear_Click(object sender, RoutedEventArgs e)
     {
+        pendingActivity.Clear();
         activityFeed.Clear();
-        ActivityRows.Clear();
         logger.Info("App.Activity.Cleared");
         RefreshActivitySurface();
     }
@@ -316,13 +362,12 @@ public sealed partial class MainPage
         catch (Exception exception)
         {
             logger.Error("App.Activity.OpenFolderFailed", exception);
-            StatusInfoBar.Severity = InfoBarSeverity.Error;
-            StatusInfoBar.Message = "Não foi possível abrir a pasta de logs.";
+            ShowStatus(InfoBarSeverity.Error, "Não foi possível abrir a pasta de logs.");
         }
     }
 
     private void ActivityOpenLogs_Click(object sender, RoutedEventArgs e) =>
-        _ = RunOperationAsync(ShowLogsAsync);
+        _ = ShowLogsAsync();
 
     private void ActivityLink_Click(object sender, RoutedEventArgs e) =>
         DetailSelectorBar.SelectedItem = ActivitySelectorItem;

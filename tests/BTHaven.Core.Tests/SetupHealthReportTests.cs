@@ -95,7 +95,7 @@ public sealed class SetupHealthReportTests
 
         var signal = Line(report, "Atividade de sinal");
         Assert.Equal(SetupHealthStatus.NotAssessed, signal.Status);
-        Assert.Contains("não indica atividade nem audibilidade", signal.Value, StringComparison.Ordinal);
+        Assert.Contains("mede o primeiro som", signal.Value, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -154,7 +154,7 @@ public sealed class SetupHealthReportTests
     {
         var notConsulted = SetupHealthReportBuilder.Build(new SetupHealthInputs());
         Assert.Equal(SetupHealthStatus.NotAssessed, Line(notConsulted, "Descoberta de alvos").Status);
-        Assert.Equal(SetupHealthStatus.NotAssessed, Line(notConsulted, "Estado do sink").Status);
+        Assert.Equal(SetupHealthStatus.NotAssessed, Line(notConsulted, "Estado do receptor de áudio").Status);
 
         var empty = SetupHealthReportBuilder.Build(new SetupHealthInputs { A2dpDiscoveryConsulted = true });
         Assert.Equal(SetupHealthStatus.Unavailable, Line(empty, "Descoberta de alvos").Status);
@@ -166,7 +166,7 @@ public sealed class SetupHealthReportTests
             A2dpState = MediaAudioSinkState.Opened,
         });
         Assert.Equal(SetupHealthStatus.Observed, Line(found, "Descoberta de alvos").Status);
-        Assert.Equal("Opened", Line(found, "Estado do sink").Value);
+        Assert.Equal("Opened", Line(found, "Estado do receptor de áudio").Value);
 
         var failed = SetupHealthReportBuilder.Build(new SetupHealthInputs
         {
@@ -176,8 +176,8 @@ public sealed class SetupHealthReportTests
         Assert.Equal(SetupHealthStatus.Failed, Line(failed, "Descoberta de alvos").Status);
         Assert.True(failed.HasFailure);
         // A falha na descoberta nao apaga o estado real do sink, que foi observado por outro caminho.
-        Assert.Equal("Opened", Line(failed, "Estado do sink").Value);
-        Assert.Equal(SetupHealthStatus.Observed, Line(failed, "Estado do sink").Status);
+        Assert.Equal("Opened", Line(failed, "Estado do receptor de áudio").Value);
+        Assert.Equal(SetupHealthStatus.Observed, Line(failed, "Estado do receptor de áudio").Status);
     }
 
     [Fact]
@@ -195,7 +195,7 @@ public sealed class SetupHealthReportTests
         Assert.Contains("1 transporte(s)", enumeration.Value, StringComparison.Ordinal);
         Assert.Equal(SetupHealthStatus.Gated, activation.Status);
         Assert.Contains("não avaliado", activation.Value, StringComparison.Ordinal);
-        Assert.Contains("RequestAccessAsync/RegisterApp", activation.Value, StringComparison.Ordinal);
+        Assert.Contains("pede a permissão ao Windows", activation.Value, StringComparison.Ordinal);
         Assert.DoesNotContain("sucesso", activation.Value, StringComparison.OrdinalIgnoreCase);
         Assert.False(gated.HasFailure);
 

@@ -7,6 +7,8 @@ namespace BTHaven_App;
 
 public sealed partial class MainWindow : Window
 {
+    // An audio open that ignores cancellation must not leave a process with no window and no exit.
+    private static readonly TimeSpan ShutdownLimit = TimeSpan.FromSeconds(5);
     private bool allowClose;
     private Task? exitTask;
     private bool trayDisposed;
@@ -84,7 +86,7 @@ public sealed partial class MainWindow : Window
 
     private void UpdateTrayToolTip(DeviceHub hub)
     {
-        try { TrayIcon.ToolTipText = $"BTHaven · {hub.Summary}"; }
+        try { TrayIcon.ToolTipText = $"BTHaven: {hub.Summary}"; }
         catch (Exception exception) { logger.Error("App.Tray.ToolTipFailed", exception); }
     }
 
@@ -115,8 +117,11 @@ public sealed partial class MainWindow : Window
 
         args.Cancel = true;
         AppWindow.Hide();
-        TryNotify("BTHaven", "BTHaven continua em execução na bandeja do sistema.");
         logger.Info("App.MainWindow.HiddenToTray");
+        if (AppSettings.TryTakeTrayHint())
+        {
+            TryNotify("BTHaven", "O BTHaven continua aberto na bandeja do sistema. Este aviso aparece só uma vez.");
+        }
     }
 
     private void MainWindow_Closed(object sender, WindowEventArgs args)
@@ -124,6 +129,7 @@ public sealed partial class MainWindow : Window
         ShutdownHubFlyout();
         DisposeTray();
         logger.Info("App.MainWindow.Closed");
+        logger.Flush();
     }
 
     private void TrayOpen_Click(object sender, RoutedEventArgs e)
@@ -235,7 +241,7 @@ public sealed partial class MainWindow : Window
             logger.Info("App.Exit.Requested");
             if (RootFrame.Content is MainPage page)
             {
-                try { await page.ShutdownAsync(); }
+                try { await page.ShutdownAsync().WaitAsync(ShutdownLimit); }
                 catch (Exception exception) { logger.Error("App.Shutdown.Failed", exception); }
             }
             allowClose = true;
@@ -247,6 +253,10 @@ public sealed partial class MainWindow : Window
         catch (Exception exception)
         {
             completion.TrySetException(exception);
+        }
+        finally
+        {
+            Application.Current.Exit();
         }
     }
 

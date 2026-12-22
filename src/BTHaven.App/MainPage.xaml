@@ -415,7 +415,6 @@
                                              Fill="{ThemeResource TextFillColorTertiaryBrush}"
                                              Visibility="Collapsed" />
                                     <TextBlock x:Name="ConnectionStateText"
-                                               Text="—"
                                                TextWrapping="Wrap"
                                                VerticalAlignment="Center" />
                                 </StackPanel>
@@ -519,7 +518,6 @@
                                                               Foreground="{ThemeResource SystemFillColorSuccessBrush}"
                                                               Visibility="Collapsed" />
                                                     <TextBlock x:Name="BatteryValueText"
-                                                               Text="—"
                                                                FontSize="34"
                                                                FontWeight="SemiBold" />
                                                     <ProgressRing x:Name="BatteryProgressRing"
@@ -573,11 +571,11 @@
                                                     <RowDefinition Height="Auto" />
                                                 </Grid.RowDefinitions>
                                                 <TextBlock Text="Sinal" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                                <TextBlock x:Name="RssiText" Grid.Column="1" Text="—" TextWrapping="Wrap" HorizontalAlignment="Right" />
+                                                <TextBlock x:Name="RssiText" Grid.Column="1" TextWrapping="Wrap" HorizontalAlignment="Right" />
                                                 <TextBlock Grid.Row="1" Text="Tipo" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                                <TextBlock x:Name="TransportText" Grid.Row="1" Grid.Column="1" Text="—" TextWrapping="Wrap" HorizontalAlignment="Right" />
+                                                <TextBlock x:Name="TransportText" Grid.Row="1" Grid.Column="1" TextWrapping="Wrap" HorizontalAlignment="Right" />
                                                 <TextBlock Grid.Row="2" Text="Observado" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                                <TextBlock x:Name="DeviceObservedText" Grid.Row="2" Grid.Column="1" Text="—" TextWrapping="Wrap" HorizontalAlignment="Right" />
+                                                <TextBlock x:Name="DeviceObservedText" Grid.Row="2" Grid.Column="1" TextWrapping="Wrap" HorizontalAlignment="Right" />
                                             </Grid>
                                             <HyperlinkButton Content="Ver detalhes técnicos"
                                                              Padding="0"
@@ -631,7 +629,7 @@
 
                                 <StackPanel Spacing="8">
                                     <TextBlock Text="RECURSOS OBSERVADOS" Style="{StaticResource LabelText}" />
-                                    <TextBlock x:Name="CapabilitiesText" Text="—" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="CapabilitiesText" TextWrapping="Wrap" />
                                 </StackPanel>
                             </StackPanel>
                         </ScrollViewer>
@@ -756,15 +754,16 @@
                                     </StackPanel>
                                 </Border>
 
-                                <Expander Header="Sem som? Confira 4 passos"
+                                <Expander Header="Sem som? Confira 5 passos"
                                           HorizontalAlignment="Stretch"
                                           HorizontalContentAlignment="Stretch">
                                     <StackPanel Spacing="8">
-                                        <TextBlock Text="1. Confirme que o telefone aparece como conectado." TextWrapping="Wrap" Style="{StaticResource CaptionText}" FontSize="13" />
-                                        <TextBlock Text="2. Ative o áudio aqui e espere a confirmação do alvo." TextWrapping="Wrap" Style="{StaticResource CaptionText}" FontSize="13" />
-                                        <TextBlock Text="3. No telefone, escolha este computador como saída de mídia." TextWrapping="Wrap" Style="{StaticResource CaptionText}" FontSize="13" />
+                                        <TextBlock Text="1. Conecte o celular pelo Bluetooth dele ou do Windows. O BTHaven não faz essa conexão." TextWrapping="Wrap" Style="{StaticResource CaptionText}" FontSize="13" />
+                                        <TextBlock Text="2. Espere alguns segundos: com a opção Aceitar áudio iniciado pelo celular ligada em Ajustes, o áudio abre sozinho quando o celular conecta." TextWrapping="Wrap" Style="{StaticResource CaptionText}" FontSize="13" />
+                                        <TextBlock Text="3. Toque algo no celular e veja se este computador está escolhido como saída de mídia." TextWrapping="Wrap" Style="{StaticResource CaptionText}" FontSize="13" />
                                         <TextBlock Text="4. Confira volume, mudo e a saída padrão no Windows." TextWrapping="Wrap" Style="{StaticResource CaptionText}" FontSize="13" />
-                                        <TextBlock Text="O app não mede nível de áudio nem captura loopback: uma conexão aberta não garante som. Se o Windows recusar, use Logs e Diagnóstico para ver o HRESULT."
+                                        <TextBlock Text="5. Só se continuar sem som, use o botão Ativar áudio desta tela." TextWrapping="Wrap" Style="{StaticResource CaptionText}" FontSize="13" />
+                                        <TextBlock Text="Depois de abrir o áudio, o app mede quando sai o primeiro som na saída padrão e grava o resultado nos Logs. A medida soma todos os programas, então não prova que o som veio do celular. Se o Windows recusar a conexão, o código do erro também fica nos Logs."
                                                    TextWrapping="Wrap"
                                                    Margin="0,4,0,0"
                                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
@@ -872,6 +871,7 @@
                                                 <StackPanel Grid.Column="2" Spacing="2">
                                                     <TextBlock Text="{Binding Title}" TextWrapping="Wrap" />
                                                     <TextBlock Text="{Binding Detail}"
+                                                               Visibility="{Binding HasDetail, Converter={StaticResource BoolToVisibility}}"
                                                                FontSize="11"
                                                                Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                                                                TextWrapping="Wrap" />
@@ -946,27 +946,27 @@
                                         <TextBlock Text="IDENTIFICAÇÃO" Style="{StaticResource LabelText}" />
                                         <Grid ColumnDefinitions="180,*" RowDefinitions="Auto,Auto,Auto" Style="{StaticResource DetailRows}">
                                             <TextBlock Text="Endpoint preferido" Style="{StaticResource CaptionText}" />
-                                            <TextBlock x:Name="ConnectionTransportText" Grid.Column="1" Text="—" TextWrapping="Wrap" />
+                                            <TextBlock x:Name="ConnectionTransportText" Grid.Column="1" TextWrapping="Wrap" />
                                             <TextBlock Grid.Row="1" Text="Endereço" Style="{StaticResource CaptionText}" />
-                                            <TextBlock x:Name="AddressText" Grid.Row="1" Grid.Column="1" Text="—" TextWrapping="Wrap" FontFamily="Cascadia Mono" FontSize="12.5" />
+                                            <TextBlock x:Name="AddressText" Grid.Row="1" Grid.Column="1" TextWrapping="Wrap" FontFamily="Cascadia Mono" FontSize="12.5" />
                                             <TextBlock Grid.Row="2" Text="ContainerId" Style="{StaticResource CaptionText}" />
-                                            <TextBlock x:Name="ContainerIdText" Grid.Row="2" Grid.Column="1" Text="—" TextWrapping="Wrap" FontFamily="Cascadia Mono" FontSize="12.5" />
+                                            <TextBlock x:Name="ContainerIdText" Grid.Row="2" Grid.Column="1" TextWrapping="Wrap" FontFamily="Cascadia Mono" FontSize="12.5" />
                                         </Grid>
                                     </StackPanel>
                                 </Border>
 
                                 <Border Style="{StaticResource CardBorder}">
                                     <StackPanel Spacing="12">
-                                        <TextBlock Text="BATERIA · FONTES CONSULTADAS" Style="{StaticResource LabelText}" />
+                                        <TextBlock Text="FONTES DA BATERIA" Style="{StaticResource LabelText}" />
                                         <Grid ColumnDefinitions="180,*" RowDefinitions="Auto,Auto,Auto,Auto" Style="{StaticResource DetailRows}">
                                             <TextBlock Text="Consulta" Style="{StaticResource CaptionText}" />
-                                            <TextBlock x:Name="BatteryTelemetryStatusText" Grid.Column="1" Text="—" TextWrapping="Wrap" />
+                                            <TextBlock x:Name="BatteryTelemetryStatusText" Grid.Column="1" TextWrapping="Wrap" />
                                             <TextBlock Grid.Row="1" Text="Fonte" Style="{StaticResource CaptionText}" />
-                                            <TextBlock x:Name="BatterySourceText" Grid.Row="1" Grid.Column="1" Text="—" TextWrapping="Wrap" />
+                                            <TextBlock x:Name="BatterySourceText" Grid.Row="1" Grid.Column="1" TextWrapping="Wrap" />
                                             <TextBlock Grid.Row="2" Text="Confiança" Style="{StaticResource CaptionText}" />
-                                            <TextBlock x:Name="BatteryConfidenceText" Grid.Row="2" Grid.Column="1" Text="—" TextWrapping="Wrap" />
+                                            <TextBlock x:Name="BatteryConfidenceText" Grid.Row="2" Grid.Column="1" TextWrapping="Wrap" />
                                             <TextBlock Grid.Row="3" Text="Observação" Style="{StaticResource CaptionText}" />
-                                            <TextBlock x:Name="BatteryObservedText" Grid.Row="3" Grid.Column="1" Text="—" TextWrapping="Wrap" />
+                                            <TextBlock x:Name="BatteryObservedText" Grid.Row="3" Grid.Column="1" TextWrapping="Wrap" />
                                         </Grid>
                                     </StackPanel>
                                 </Border>
